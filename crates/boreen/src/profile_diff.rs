@@ -102,6 +102,25 @@ pub struct CoverageSummary {
     pub target: Option<SideCoverageTotals>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct IgnoredDeltas {
+    pub symbol_nodes_added: usize,
+    pub symbol_nodes_removed: usize,
+    pub symbol_nodes_changed: usize,
+    pub symbol_edges_added: usize,
+    pub symbol_edges_removed: usize,
+}
+
+impl IgnoredDeltas {
+    pub fn total(&self) -> usize {
+        self.symbol_nodes_added
+            + self.symbol_nodes_removed
+            + self.symbol_nodes_changed
+            + self.symbol_edges_added
+            + self.symbol_edges_removed
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagramSummary {
     pub base_stacks: usize,
@@ -123,6 +142,8 @@ pub struct DiagramSummary {
     pub symbol_nodes_changed: usize,
     pub symbol_edges_added: usize,
     pub symbol_edges_removed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<IgnoredDeltas>,
     pub applicable_layers: Vec<Layer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<CoverageSummary>,
@@ -334,6 +355,112 @@ fn incident_edges(
             .insert(pair.clone());
     }
     incident
+}
+
+fn meets_support(weight: u64, total_samples: u64, threshold_pct: f64) -> bool {
+    if threshold_pct <= 0.0 {
+        return true;
+    }
+    if total_samples == 0 {
+        return false;
+    }
+    weight as f64 / total_samples as f64 * 100.0 >= threshold_pct
+}
+
+fn supported_graph(graph: &ProfileGraph, threshold_pct: f64) -> ProfileGraph {
+    let total = graph.total_samples;
+    let mut nodes = BTreeMap::new();
+    for (id, weight) in &graph.nodes {
+        if meets_support(*weight, total, threshold_pct) {
+            nodes.insert(id.clone(), *weight);
+        }
+    }
+    let mut edges = BTreeMap::new();
+    for (pair, weight) in &graph.edges {
+        if nodes.contains_key(&pair.0)
+            && nodes.contains_key(&pair.1)
+            && meets_support(*weight, total, threshold_pct)
+        {
+            edges.insert(pair.clone(), *weight);
+        }
+    }
+    ProfileGraph {
+        nodes,
+        edges,
+        total_samples: total,
+        frames_total: graph.frames_total,
+        frames_resolved: graph.frames_resolved,
+    }
+}
+
+#[derive(Debug, Default)]
+struct TopologyDelta {
+    symbol_changes: BTreeMap<String, Change>,
+    symbol_edges_added: BTreeSet<(String, String)>,
+    symbol_edges_removed: BTreeSet<(String, String)>,
+}
+
+fn classify_topology(base: &ProfileGraph, target: &ProfileGraph) -> TopologyDelta {
+    let base_ids: BTreeSet<&String> = base.nodes.keys().collect();
+    let target_ids: BTreeSet<&String> = target.nodes.keys().collect();
+    let base_incident = incident_edges(&base.edges);
+    let target_incident = incident_edges(&target.edges);
+
+    let mut symbol_changes: BTreeMap<String, Change> = BTreeMap::new();
+    for id in target_ids.difference(&base_ids) {
+        symbol_changes.insert((*id).clone(), Change::Added);
+    }
+    for id in base_ids.difference(&target_ids) {
+        symbol_changes.insert((*id).clone(), Change::Removed);
+    }
+    for id in base_ids.intersection(&target_ids) {
+        if base_incident.get(*id) != target_incident.get(*id) {
+            symbol_changes.insert((*id).clone(), Change::Changed);
+        }
+    }
+
+    let symbol_edges_added = target
+        .edges
+        .keys()
+        .filter(|pair| !base.edges.contains_key(*pair))
+        .cloned()
+        .collect();
+    let symbol_edges_removed = base
+        .edges
+        .keys()
+        .filter(|pair| !target.edges.contains_key(*pair))
+        .cloned()
+        .collect();
+
+    TopologyDelta {
+        symbol_changes,
+        symbol_edges_added,
+        symbol_edges_removed,
+    }
+}
+
+fn ignored_deltas(full: &TopologyDelta, supported: &TopologyDelta) -> Option<IgnoredDeltas> {
+    let mut ignored = IgnoredDeltas::default();
+    for (id, change) in &full.symbol_changes {
+        if supported.symbol_changes.get(id) == Some(change) {
+            continue;
+        }
+        match change {
+            Change::Added => ignored.symbol_nodes_added += 1,
+            Change::Removed => ignored.symbol_nodes_removed += 1,
+            Change::Changed => ignored.symbol_nodes_changed += 1,
+            Change::Context => {}
+        }
+    }
+    ignored.symbol_edges_added = full
+        .symbol_edges_added
+        .difference(&supported.symbol_edges_added)
+        .count();
+    ignored.symbol_edges_removed = full
+        .symbol_edges_removed
+        .difference(&supported.symbol_edges_removed)
+        .count();
+    (ignored.total() > 0).then_some(ignored)
 }
 
 struct LayerNodePresence {
@@ -749,30 +876,17 @@ pub fn build_diagram_model_from_resolved(
 ) -> DiagramModel {
     let base_graph = build_profile_graph_resolved(base_samples);
     let target_graph = build_profile_graph_resolved(target_samples);
+    let base_supported = supported_graph(&base_graph, defaults.materiality_pct);
+    let target_supported = supported_graph(&target_graph, defaults.materiality_pct);
+    let full_topology = classify_topology(&base_graph, &target_graph);
+    let supported_topology = classify_topology(&base_supported, &target_supported);
+    let ignored = ignored_deltas(&full_topology, &supported_topology);
     let base_cov = build_side_coverage(base_coverage, base_index);
     let target_cov = build_side_coverage(target_coverage, target_index);
 
     // ---- Symbol-level node/edge diff ----
-    let base_ids: BTreeSet<&String> = base_graph.nodes.keys().collect();
-    let target_ids: BTreeSet<&String> = target_graph.nodes.keys().collect();
-    let base_incident = incident_edges(&base_graph.edges);
-    let target_incident = incident_edges(&target_graph.edges);
-
-    let mut symbol_changes: BTreeMap<String, Change> = BTreeMap::new();
-    for id in target_ids.difference(&base_ids) {
-        symbol_changes.insert((*id).clone(), Change::Added);
-    }
-    for id in base_ids.difference(&target_ids) {
-        symbol_changes.insert((*id).clone(), Change::Removed);
-    }
-    for id in base_ids.intersection(&target_ids) {
-        if base_incident.get(*id) != target_incident.get(*id) {
-            symbol_changes.insert((*id).clone(), Change::Changed);
-        }
-    }
-
     let mut symbol_deltas: Vec<SymbolDeltaSummary> = Vec::new();
-    for (id, change) in &symbol_changes {
+    for (id, change) in &supported_topology.symbol_changes {
         let sym = target_index.get(id).or_else(|| base_index.get(id));
         let Some(sym) = sym else {
             continue;
@@ -780,33 +894,23 @@ pub fn build_diagram_model_from_resolved(
         symbol_deltas.push(symbol_summary(
             sym,
             *change,
-            base_graph.nodes.get(id).copied().unwrap_or(0),
-            target_graph.nodes.get(id).copied().unwrap_or(0),
+            base_supported.nodes.get(id).copied().unwrap_or(0),
+            target_supported.nodes.get(id).copied().unwrap_or(0),
         ));
     }
 
-    let symbol_edge_added: BTreeSet<(String, String)> = target_graph
-        .edges
-        .keys()
-        .filter(|k| !base_graph.edges.contains_key(*k))
-        .cloned()
-        .collect();
-    let symbol_edge_removed: BTreeSet<(String, String)> = base_graph
-        .edges
-        .keys()
-        .filter(|k| !target_graph.edges.contains_key(*k))
-        .cloned()
-        .collect();
+    let symbol_edge_added = &supported_topology.symbol_edges_added;
+    let symbol_edge_removed = &supported_topology.symbol_edges_removed;
 
     // ---- Per-layer rollups ----
     let mut layers: BTreeMap<Layer, LayerModel> = BTreeMap::new();
     let mut applicable_layers: Vec<Layer> = Vec::new();
 
     for layer in Layer::ALL {
-        let base_layer_nodes = layer_node_presence(&base_graph, base_index, layer);
-        let target_layer_nodes = layer_node_presence(&target_graph, target_index, layer);
-        let base_layer_edges = layer_edges(&base_graph, base_index, layer);
-        let target_layer_edges = layer_edges(&target_graph, target_index, layer);
+        let base_layer_nodes = layer_node_presence(&base_supported, base_index, layer);
+        let target_layer_nodes = layer_node_presence(&target_supported, target_index, layer);
+        let base_layer_edges = layer_edges(&base_supported, base_index, layer);
+        let target_layer_edges = layer_edges(&target_supported, target_index, layer);
 
         let mut edges_added: Vec<EdgeDelta> = Vec::new();
         for (pair, weight) in &target_layer_edges {
@@ -1052,6 +1156,7 @@ pub fn build_diagram_model_from_resolved(
             .count(),
         symbol_edges_added: symbol_edge_added.len(),
         symbol_edges_removed: symbol_edge_removed.len(),
+        ignored,
         applicable_layers: applicable_layers.clone(),
         coverage: if base_cov.is_some() || target_cov.is_some() {
             Some(CoverageSummary {
@@ -1121,6 +1226,25 @@ mod tests {
         build_diagram_model(base, target, &idx, &idx, labels())
     }
 
+    fn model_with_min_share(
+        base: &[StackSample],
+        target: &[StackSample],
+        min_share: f64,
+    ) -> DiagramModel {
+        let idx = index();
+        build_diagram_model_with_defaults(
+            base,
+            target,
+            &idx,
+            &idx,
+            labels(),
+            DisplayDefaults {
+                hide_tests: true,
+                materiality_pct: min_share,
+            },
+        )
+    }
+
     #[test]
     fn collapses_consecutive_duplicates_and_aggregates_weights() {
         let idx = index();
@@ -1177,6 +1301,137 @@ mod tests {
             assert!(lm.edges_added.is_empty());
             assert!(lm.edges_removed.is_empty());
         }
+    }
+
+    #[test]
+    fn low_support_presence_noise_is_ignored_and_does_not_touch_layers() {
+        let m = model(
+            &[stack(&["create_order", "verify"], 200)],
+            &[
+                stack(&["create_order", "verify"], 200),
+                stack(&["create_order", "confirm"], 1),
+            ],
+        );
+        assert_eq!(m.summary.symbol_nodes_added, 0);
+        assert_eq!(m.summary.symbol_nodes_removed, 0);
+        assert_eq!(m.summary.symbol_nodes_changed, 0);
+        assert_eq!(m.summary.symbol_edges_added, 0);
+        assert_eq!(m.summary.symbol_edges_removed, 0);
+        assert!(m.applicable_layers.is_empty());
+        for layer in Layer::ALL {
+            let lm = &m.layers[&layer];
+            assert!(!lm.applicable, "layer {layer:?}");
+            assert!(lm.nodes.is_empty(), "layer {layer:?}");
+            assert!(lm.edges_added.is_empty(), "layer {layer:?}");
+            assert!(lm.edges_removed.is_empty(), "layer {layer:?}");
+        }
+        let ignored = m
+            .summary
+            .ignored
+            .as_ref()
+            .expect("low-support deltas recorded");
+        assert_eq!(ignored.symbol_nodes_added, 1);
+        assert_eq!(ignored.symbol_nodes_removed, 0);
+        assert_eq!(ignored.symbol_nodes_changed, 1);
+        assert_eq!(ignored.symbol_edges_added, 1);
+        assert_eq!(ignored.symbol_edges_removed, 0);
+        assert_eq!(m.summary.base_symbols, 2);
+        assert_eq!(m.summary.target_symbols, 3);
+        assert_eq!(m.summary.base_edges, 1);
+        assert_eq!(m.summary.target_edges, 2);
+
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["summary"]["ignored"]["symbol_nodes_added"], 1);
+        assert_eq!(json["summary"]["ignored"]["symbol_nodes_changed"], 1);
+        assert_eq!(json["summary"]["ignored"]["symbol_edges_added"], 1);
+        assert_eq!(json["summary"]["symbol_nodes_added"], 0);
+    }
+
+    #[test]
+    fn supported_topology_changes_remain_deltas_without_ignored() {
+        let m = model(
+            &[stack(&["create_order", "verify"], 100)],
+            &[stack(&["create_order", "run_job"], 100)],
+        );
+        assert_eq!(m.summary.symbol_nodes_added, 1);
+        assert_eq!(m.summary.symbol_nodes_removed, 1);
+        assert_eq!(m.summary.symbol_nodes_changed, 1);
+        assert_eq!(m.summary.symbol_edges_added, 1);
+        assert_eq!(m.summary.symbol_edges_removed, 1);
+        assert!(m.summary.ignored.is_none());
+        assert!(m.applicable_layers.contains(&Layer::Symbol));
+
+        let symbol = &m.layers[&Layer::Symbol];
+        assert!(symbol.nodes.iter().any(|n| {
+            n.id == "repo:billing-service:jobs::run_job"
+                && n.change == Change::Added
+                && n.weight_target == 100
+        }));
+        assert!(symbol.nodes.iter().any(|n| {
+            n.id == "repo:core:auth::verify" && n.change == Change::Removed && n.weight_base == 100
+        }));
+        let create = symbol
+            .nodes
+            .iter()
+            .find(|n| n.id == "repo:core:orders::create_order")
+            .expect("changed create_order");
+        assert_eq!(create.change, Change::Changed);
+        assert_eq!(create.weight_base, 100);
+        assert_eq!(create.weight_target, 100);
+        assert!(symbol.edges_added.iter().any(|e| {
+            e.from == "repo:core:orders::create_order"
+                && e.to == "repo:billing-service:jobs::run_job"
+        }));
+        assert!(symbol.edges_removed.iter().any(|e| {
+            e.from == "repo:core:orders::create_order" && e.to == "repo:core:auth::verify"
+        }));
+
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(!json.contains("\"ignored\""), "{json}");
+    }
+
+    #[test]
+    fn min_share_zero_disables_support_gating() {
+        let m = model_with_min_share(
+            &[stack(&["create_order", "verify"], 200)],
+            &[
+                stack(&["create_order", "verify"], 200),
+                stack(&["create_order", "confirm"], 1),
+            ],
+            0.0,
+        );
+        assert_eq!(m.defaults.materiality_pct, 0.0);
+        assert_eq!(m.summary.symbol_nodes_added, 1);
+        assert_eq!(m.summary.symbol_nodes_removed, 0);
+        assert_eq!(m.summary.symbol_nodes_changed, 1);
+        assert_eq!(m.summary.symbol_edges_added, 1);
+        assert_eq!(m.summary.symbol_edges_removed, 0);
+        assert!(m.summary.ignored.is_none());
+        assert!(m.applicable_layers.contains(&Layer::Symbol));
+
+        let symbol = &m.layers[&Layer::Symbol];
+        assert!(symbol
+            .nodes
+            .iter()
+            .any(|n| { n.id == "repo:core:orders::confirm" && n.change == Change::Added }));
+        assert!(symbol
+            .nodes
+            .iter()
+            .any(|n| { n.id == "repo:core:orders::create_order" && n.change == Change::Changed }));
+        assert!(symbol.edges_added.iter().any(|e| {
+            e.from == "repo:core:orders::create_order" && e.to == "repo:core:orders::confirm"
+        }));
+    }
+
+    #[test]
+    fn ignored_field_is_omitted_when_no_low_support_deltas_exist() {
+        let m = model(
+            &[stack(&["create_order", "verify"], 2)],
+            &[stack(&["create_order", "verify"], 5)],
+        );
+        assert!(m.summary.ignored.is_none());
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(!json.contains("\"ignored\""), "{json}");
     }
 
     #[test]
