@@ -58,7 +58,40 @@ sh scripts/test-install.sh
 
 `scripts/test-install.sh` exercises the installer against a local loopback server with stub archives. It covers all four targets, latest and pinned versions, custom install directories, `PATH` hints, temporary directory cleanup, checksum failures, missing downloaders, and unsupported platforms. Run `dash scripts/test-install.sh` where `dash` is available to check POSIX shell compatibility.
 
-The CI workflow runs `cargo test --workspace`, ShellCheck, and `sh scripts/test-install.sh`.
+The CI workflow runs `cargo test --workspace`, ShellCheck, and `sh scripts/test-install.sh`. The `scripts/build-profile-report.sh` script also passes `sh -n` and `shellcheck -s sh`.
+
+## Verify profile capture and report
+
+Capture a profile with release debug info and unstripped symbols:
+
+```sh
+CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none \
+  cargo run -p boreen --release --example profile_examples -- /tmp/boreen-profile.pprof
+```
+
+The harness loops the four example report builds with the same inputs and flags as `scripts/build-pages.sh`, prints sample count and elapsed time, writes a gzip pprof file, and parses it back through Boreen's pprof adapter. It fails without writing the file when the capture has fewer than 500 samples or no frame whose file contains `crates/boreen/src/`.
+
+Build a report from two relative profile paths at the repository root:
+
+```sh
+cargo build -p boreen --release
+sh scripts/build-profile-report.sh examples/pprof/base.pprof examples/pprof/target.pprof .boreen/report \
+  "base capture" "target capture"
+```
+
+`BOREEN_BIN` overrides the default `target/release/boreen`. The script rejects absolute or `..` profile paths, enforces a 180-second time limit and a 50 MiB cap per file, and deletes partial outputs on failure. Verify the HTML and JSON exist and contain no host paths:
+
+```sh
+ls -l .boreen/report/boreen-pr-report.html .boreen/report/boreen-pr-report.json
+grep -F -e /home/ -e /Users/ -e "$PWD" \
+  .boreen/report/boreen-pr-report.html .boreen/report/boreen-pr-report.json
+```
+
+The `grep` command must exit non-zero with no matches. Passing a forbidden string such as `/Users/` in either provenance argument must fail and remove the output files.
+
+In GitHub Actions, verify the `Profile` workflow uploads `profile-main` on pushes to `main` and manual dispatch on `main`, and `profile-pr` on pull requests targeting `main`. Both artifacts contain `profile.pprof` with 90-day retention; a failed capture uploads nothing, and a newer pull request capture cancels the superseded run.
+
+Verify `Profile Report` runs on the default branch after a successful `Profile` pull request run, fails with the missing base SHA when no unexpired `profile-main` artifact exists for that exact base, and skips without a comment when the PR is closed or its head advanced. A successful run uploads `boreen-report-pr-<number>` with 90-day retention and creates or edits one `<!-- boreen-profile-report -->` comment linking the report run. Dispatch `Profile` on `main` to seed a baseline for the current commit.
 
 ## Regenerate example fixtures
 

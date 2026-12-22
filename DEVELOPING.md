@@ -21,14 +21,16 @@ cargo run -p boreen -- --help
 
 ## Project layout
 
-- `crates/boreen/src/main.rs` holds the CLI and diff pipeline.
+- `crates/boreen/src/main.rs` holds the CLI and output writing.
+- `crates/boreen/src/pipeline.rs` holds the shared diff pipeline behind the CLI and example profiler harness.
 - `crates/boreen/src/adapters/` parses the folded, pprof, cpuprofile, speedscope, perf-script, and jfr-json inputs.
 - `crates/boreen/src/resolve.rs`, `layers.rs`, and `profile_diff.rs` resolve frames, build the C4-inspired hierarchy, and produce the diff model.
 - `crates/boreen/src/ctags_input.rs`, `coverage_input.rs`, and `tool_input.rs` handle ctags JSON, LCOV coverage, and ctags generation.
 - `crates/boreen/src/diagram/` holds the HTML template, CSS, and JavaScript report assets.
 - `crates/boreen/examples/generate_pprof_fixtures.rs` generates the committed pprof fixtures.
-- `examples/` holds the synthetic fixture sets. `scripts/` holds the Pages builder and installer test script.
-- `.github/workflows/` holds the CI, release, and Pages workflows.
+- `crates/boreen/examples/profile_examples.rs` captures a CPU profile of the four example report builds.
+- `examples/` holds the synthetic fixture sets. `scripts/` holds the Pages builder, profile report builder, and installer test script.
+- `.github/workflows/` holds the CI, release, Pages, benchmark, profile capture, and profile report workflows.
 
 ## Scripts
 
@@ -36,6 +38,8 @@ cargo run -p boreen -- --help
 | --- | --- |
 | `install.sh` | POSIX installer used by the README one-liners |
 | `scripts/build-pages.sh <out-dir> [binary]` | Builds the example site from the fixtures. The binary defaults to `target/release/boreen` |
+| `scripts/build-pages.sh <out-dir> [binary]` | Builds the example site from the fixtures. The binary defaults to `target/release/boreen` |
+| `scripts/build-profile-report.sh <base.pprof> <target.pprof> <output-dir> <base-capture-text> <target-capture-text>` | Builds a profile report under a time limit and output caps. Reads `BOREEN_BIN` or defaults to `target/release/boreen` |
 | `scripts/test-install.sh` | Exercises `install.sh` against a local stub release server |
 
 Build the example site locally into the ignored `_site/` directory:
@@ -46,6 +50,35 @@ sh scripts/build-pages.sh _site target/release/boreen
 ```
 
 The Pages workflow rebuilds this site on every push to `main`. The script rejects unsafe output directories. For destinations inside the repository, it allows only `_site/`.
+
+## Profile capture and reports
+
+Capture a local profile of the four example report builds with debug info and symbols:
+
+```sh
+CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none \
+  cargo run -p boreen --release --example profile_examples -- profile.pprof
+```
+
+The harness runs the folded plus ctags plus coverage, speedscope, pprof plus coverage, and JFR JSON examples with the same inputs and flags as `scripts/build-pages.sh`, including `--system-name acme`. It samples at 1000 Hz for a fixed 2000 iterations, writes a gzip pprof capture, then parses it with Boreen's pprof adapter. It exits non-zero without writing the output file unless the capture has at least 500 samples and a frame from `crates/boreen/src/`.
+
+Build a report from two relative profile paths at the repository root:
+
+```sh
+cargo build -p boreen --release
+sh scripts/build-profile-report.sh examples/pprof/base.pprof examples/pprof/target.pprof .boreen/report \
+  "main baseline" "PR target"
+```
+
+The script runs `boreen diff` with `--repo .` and `--system-name boreen`, enforces a 180-second time limit and a 50 MiB limit per report file, and rejects reports containing `/home/`, `/Users/`, or the repository path. It writes `boreen-pr-report.html` and `boreen-pr-report.json` in the output directory.
+
+The `Profile` workflow triggers on pushes to `main`, pull requests targeting `main` on opened, synchronize, and reopened events, and manual dispatch. It runs with `contents: read`, captures the default pull request merge ref, and uploads `profile-main` on `main` or dispatch and `profile-pr` on pull requests with 90-day retention. Concurrent runs for the same ref cancel in progress only for pull request events.
+
+The `Profile Report` workflow triggers after a completed `Profile` run. Its `report` job runs only for successful pull request captures on the default branch with `contents: read`, `actions: read`, and `pull-requests: read`. It never checks out PR code, verifies the PR is open and its head SHA still matches the capture payload, and finds an unexpired `profile-main` artifact from a successful `Profile` run on `main` at the exact PR base SHA. Missing baselines fail with the missing base SHA. Download archives must contain one regular `profile.pprof` within the compressed and uncompressed size caps. The job stages profiles under `.boreen/` and uploads `boreen-report-pr-<number>` with 90-day retention.
+
+The `comment` job has only `pull-requests: write` and consumes no artifact content. It creates or edits one PR comment marked `<!-- boreen-profile-report -->` linking the `Profile Report` run and naming the artifact, including for fork PRs. Skipped or failed reports leave no new success comment.
+
+To seed a missing baseline for the current `main` commit, run `Profile` with `workflow_dispatch` on `main`. Reports describe single captures from separate runner runs and are a map for scrutiny, not a regression gate. The Pages site is unchanged.
 
 ## Releases
 
