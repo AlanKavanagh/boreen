@@ -69,7 +69,7 @@ make_tools() {
   directory=$1
   shift
   mkdir -p "$directory"
-  for command_name in sh cat cp chmod mkdir mktemp mv rm awk grep tar uname; do
+  for command_name in sh cat cp chmod mkdir mktemp mv rm awk grep gzip tar uname; do
     add_symlink "$command_name" "$directory"
   done
   if command -v sha256sum >/dev/null 2>&1; then
