@@ -18,6 +18,7 @@ The diagram JavaScript tests require Node on `PATH`. The Rust test runner invoke
 | `crates/boreen/tests/js_view.rs` | Runs the Node suite in `crates/boreen/tests/js/` |
 | `crates/boreen/tests/js/*.test.js` | Diagram partition, hidden-test accounting, filter state, layout, viewport math, risk labels, text fitting, metrics, and sampling confidence |
 | `crates/boreen/tests/examples_view.js` | Renders fixture models through the diagram view logic for the example assertions |
+| `crates/boreen/benches/pipeline.rs` | Criterion benchmarks for parsing, ctags and coverage inputs, resolution, model building, rendering, and the full pipeline |
 
 Run one Rust test binary or filter:
 
@@ -31,6 +32,20 @@ Run one JavaScript test file directly:
 ```sh
 node --test crates/boreen/tests/js/layout.test.js
 ```
+
+## Run benchmarks
+
+```sh
+cargo bench -p boreen
+```
+
+Run every benchmark once without measuring:
+
+```sh
+cargo bench -p boreen -- --test
+```
+
+Criterion writes the HTML report to `target/criterion/report/index.html`.
 
 ## Check scripts and installer
 
