@@ -9,8 +9,157 @@ permissions:
   contents: read
 
 jobs:
+  context:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      proceed: ${{ steps.identity.outputs.proceed }}
+      pr-number: ${{ steps.identity.outputs.pr-number }}
+      captured-head-sha: ${{ steps.identity.outputs.captured-head-sha }}
+      current-head-sha: ${{ steps.identity.outputs.current-head-sha }}
+      base-sha: ${{ steps.identity.outputs.base-sha }}
+      merge-sha: ${{ steps.identity.outputs.merge-sha }}
+      stale: ${{ steps.identity.outputs.stale }}
+    steps:
+      - name: Resolve PR identity and captured SHAs
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          event_file="$GITHUB_EVENT_PATH"
+          run_id=$(jq -r '.workflow_run.id // empty' "$event_file")
+          run_head_sha=$(jq -r '.workflow_run.head_sha // empty' "$event_file")
+          head_commit_id=$(jq -r '.workflow_run.head_commit.id // empty' "$event_file")
+          event_pr_number=$(jq -r '.workflow_run.pull_requests[0].number // empty' "$event_file")
+          head_repo=$(jq -r '.workflow_run.head_repository.full_name // empty' "$event_file")
+          head_branch=$(jq -r '.workflow_run.head_branch // empty' "$event_file")
+
+          is_sha() {
+            case "$1" in
+              *[!0-9a-f]*) return 1 ;;
+            esac
+            [ "${#1}" -eq 40 ]
+          }
+          is_positive_int() {
+            case "$1" in
+              ''|*[!0-9]*) return 1 ;;
+            esac
+            [ "$1" -gt 0 ]
+          }
+          skip() {
+            echo "$1"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if ! is_positive_int "$run_id"; then
+            echo "::error::Profile run payload has an invalid workflow_run.id" >&2
+            exit 1
+          fi
+          if ! is_sha "$run_head_sha"; then
+            echo "::error::Profile run $run_id payload has an invalid head_sha" >&2
+            exit 1
+          fi
+          if [ -n "$event_pr_number" ] && ! is_positive_int "$event_pr_number"; then
+            echo "::error::Profile run $run_id payload has an invalid pull request number" >&2
+            exit 1
+          fi
+          if [ -n "$head_commit_id" ] && ! is_sha "$head_commit_id"; then
+            echo "::error::Profile run $run_id payload has an invalid head_commit.id" >&2
+            exit 1
+          fi
+
+          commit_json=$(gh api "repos/$REPO/git/commits/$run_head_sha")
+          parent_count=$(printf '%s' "$commit_json" | jq -r '.parents | length')
+          base_sha=""
+          captured_head_sha=""
+          merge_sha=""
+          if [ "$parent_count" -eq 2 ]; then
+            base_sha=$(printf '%s' "$commit_json" | jq -r '.parents[0].sha')
+            captured_head_sha=$(printf '%s' "$commit_json" | jq -r '.parents[1].sha')
+            merge_sha=$run_head_sha
+          elif [ "$parent_count" -eq 1 ]; then
+            if [ -n "$head_commit_id" ]; then
+              captured_head_sha=$head_commit_id
+            else
+              captured_head_sha=$run_head_sha
+            fi
+          else
+            echo "::error::Profile run $run_id captured commit $run_head_sha has $parent_count parents; cannot derive captured SHAs" >&2
+            exit 1
+          fi
+          if ! is_sha "$captured_head_sha"; then
+            echo "::error::Profile run $run_id captured head SHA is invalid" >&2
+            exit 1
+          fi
+          if [ -n "$base_sha" ] && ! is_sha "$base_sha"; then
+            echo "::error::Profile run $run_id captured base SHA is invalid" >&2
+            exit 1
+          fi
+
+          pr_number=$event_pr_number
+          if [ -z "$pr_number" ]; then
+            head_owner=${head_repo%%/*}
+            if [ -z "$head_repo" ] || [ "$head_owner" = "$head_repo" ] || [ -z "$head_branch" ]; then
+              echo "::error::Cannot resolve pull request for Profile run $run_id: missing head repository or branch" >&2
+              exit 1
+            fi
+            pr_number=$(gh api --paginate -X GET "repos/$REPO/pulls" \
+              -f state=open \
+              -f "head=${head_owner}:${head_branch}" \
+              -f per_page=100 |
+              jq -s --arg captured_head "$captured_head_sha" --arg run_head "$run_head_sha" \
+                '(add // []) | map(select(.base.ref == "main")) | map(select(.head.sha == $captured_head or .merge_commit_sha == $run_head or .head.sha == $run_head)) | .[0].number // empty')
+            if [ -z "$pr_number" ]; then
+              skip "No open pull request targeting main matches Profile run $run_id; skipping report."
+            fi
+          fi
+          if ! is_positive_int "$pr_number"; then
+            echo "::error::Resolved pull request number is invalid for Profile run $run_id" >&2
+            exit 1
+          fi
+
+          pr_json=$(gh api "repos/$REPO/pulls/$pr_number")
+          state=$(printf '%s' "$pr_json" | jq -r '.state // empty')
+          base_ref=$(printf '%s' "$pr_json" | jq -r '.base.ref // empty')
+          current_head_sha=$(printf '%s' "$pr_json" | jq -r '.head.sha // empty')
+          if ! is_sha "$current_head_sha"; then
+            echo "::error::PR #$pr_number has an invalid head SHA" >&2
+            exit 1
+          fi
+          if [ "$state" != "open" ]; then
+            skip "PR #$pr_number is ${state:-unknown}; skipping report."
+          fi
+          if [ "$base_ref" != "main" ]; then
+            skip "PR #$pr_number targets ${base_ref:-unknown}; skipping report."
+          fi
+
+          stale=false
+          if [ "$current_head_sha" != "$captured_head_sha" ]; then
+            stale=true
+          fi
+          {
+            echo "proceed=true"
+            echo "pr-number=$pr_number"
+            echo "captured-head-sha=$captured_head_sha"
+            echo "current-head-sha=$current_head_sha"
+            echo "base-sha=$base_sha"
+            echo "merge-sha=$merge_sha"
+            echo "stale=$stale"
+          } >> "$GITHUB_OUTPUT"
+
   report:
-    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    needs: context
+    if: needs.context.outputs.proceed == 'true' && needs.context.outputs.stale != 'true' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -22,7 +171,6 @@ jobs:
       cancel-in-progress: true
     outputs:
       published: ${{ steps.generate.outputs.published }}
-      pr-number: ${{ steps.identity.outputs.pr-number }}
     steps:
       # workflow_run runs from the default branch; pin the checkout away from the triggering PR.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,115 +182,119 @@ jobs:
           toolchain: 1.95.0
       - name: Build trusted Boreen
         run: cargo build -p boreen --release
-      - name: Resolve PR and baseline
-        id: identity
+      - name: Resolve baseline and artifacts
+        id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          BASE_SHA: ${{ needs.context.outputs.base-sha }}
+          CAPTURED_HEAD_SHA: ${{ needs.context.outputs.captured-head-sha }}
+          PR_NUMBER: ${{ needs.context.outputs.pr-number }}
         run: |
           set -euo pipefail
-          run_id=$(jq -r '.workflow_run.id' "$GITHUB_EVENT_PATH")
-          run_head_sha=$(jq -r '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")
-          pr_number=$(jq -r '.workflow_run.pull_requests[0].number // empty' "$GITHUB_EVENT_PATH")
-          if [ -z "$pr_number" ]; then
-            head_repo=$(jq -r '.workflow_run.head_repository.full_name // empty' "$GITHUB_EVENT_PATH")
-            head_owner=${head_repo%%/*}
-            head_branch=$(jq -r '.workflow_run.head_branch // empty' "$GITHUB_EVENT_PATH")
-            if [ -z "$head_owner" ] || [ -z "$head_branch" ]; then
-              echo "::error::cannot resolve pull request for Profile run $run_id" >&2
-              exit 1
-            fi
-            pr_number=$(gh api --paginate -X GET "repos/$REPO/pulls" \
-              -f state=open \
-              -f "head=${head_owner}:${head_branch}" \
-              -f per_page=100 \
-              --jq ".[] | select(.base.ref == \"main\") | select(.head.sha == \"$run_head_sha\") | .number" |
-              sed -n '1p')
-            if [ -z "$pr_number" ]; then
-              echo "No open pull request targeting main matches Profile run $run_id; skipping report."
-              echo "proceed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          is_sha() {
+            case "$1" in
+              *[!0-9a-f]*) return 1 ;;
+            esac
+            [ "${#1}" -eq 40 ]
+          }
+          is_positive_int() {
+            case "$1" in
+              ''|*[!0-9]*) return 1 ;;
+            esac
+            [ "$1" -gt 0 ]
+          }
+          if [ -z "$BASE_SHA" ]; then
+            echo "::error::Cannot derive exact base SHA for PR #$PR_NUMBER capture at head $CAPTURED_HEAD_SHA; refusing to pair a moving base" >&2
+            exit 1
           fi
-          pr_json=$(gh api "repos/$REPO/pulls/$pr_number")
-          state=$(printf '%s' "$pr_json" | jq -r '.state')
-          if [ "$state" != "open" ]; then
-            echo "PR #$pr_number is $state; skipping report."
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if ! is_sha "$BASE_SHA"; then
+            echo "::error::Invalid base SHA for PR #$PR_NUMBER" >&2
+            exit 1
           fi
-          base_ref=$(printf '%s' "$pr_json" | jq -r '.base.ref')
-          if [ "$base_ref" != "main" ]; then
-            echo "PR #$pr_number targets $base_ref; skipping report."
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if ! is_positive_int "$PR_NUMBER"; then
+            echo "::error::Invalid pull request number for profile report" >&2
+            exit 1
           fi
-          head_sha=$(printf '%s' "$pr_json" | jq -r '.head.sha')
-          recorded_head=$(jq -r '.workflow_run.pull_requests[0].head.sha // .workflow_run.head_sha // empty' "$GITHUB_EVENT_PATH")
-          if [ -z "$recorded_head" ] || [ "$recorded_head" != "$head_sha" ]; then
-            echo "PR #$pr_number head moved from ${recorded_head:-unknown} to $head_sha; skipping report."
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base_sha=$(jq -r '.workflow_run.pull_requests[0].base.sha // empty' "$GITHUB_EVENT_PATH")
-          if [ -z "$base_sha" ]; then
-            base_sha=$(printf '%s' "$pr_json" | jq -r '.base.sha')
-          fi
-          merge_sha=$(printf '%s' "$pr_json" | jq -r '.merge_commit_sha // empty')
-          if [ -z "$merge_sha" ]; then
-            merge_sha=$run_head_sha
+          run_id=$(jq -r '.workflow_run.id // empty' "$GITHUB_EVENT_PATH")
+          if ! is_positive_int "$run_id"; then
+            echo "::error::Invalid Profile workflow run id" >&2
+            exit 1
           fi
 
           base_artifact_line=""
           base_run_id=""
-          base_runs=$(gh api --paginate -X GET "repos/$REPO/actions/workflows/profile.yml/runs" \
-            -f branch=main \
-            -f status=success \
-            -f per_page=100 \
-            --jq ".workflow_runs[] | select(.head_sha == \"$base_sha\") | select(.event == \"push\" or .event == \"workflow_dispatch\") | .id")
-          for candidate_run in $base_runs; do
-            artifact_line=$(gh api "repos/$REPO/actions/runs/$candidate_run/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.name == "profile-main" and (.expired | not)) | [.id, .size_in_bytes] | @tsv' |
-              sed -n '1p')
-            if [ -n "$artifact_line" ]; then
-              base_artifact_line=$artifact_line
-              base_run_id=$candidate_run
+          wait_start=$(date +%s)
+          no_match_start=$wait_start
+          while :; do
+            runs_json=$(gh api -X GET "repos/$REPO/actions/workflows/profile.yml/runs" \
+              -f branch=main \
+              -f head_sha="$BASE_SHA" \
+              -f per_page=100)
+            matching=$(printf '%s' "$runs_json" | jq -c --arg sha "$BASE_SHA" \
+              '[.workflow_runs[] | select(.head_sha == $sha) | select(.branch == "main") | select(.event == "push" or .event == "workflow_dispatch")]')
+            success_ids=$(printf '%s' "$matching" | jq -r '.[] | select(.status == "completed" and .conclusion == "success") | .id')
+            for candidate_run in $success_ids; do
+              artifact_line=$(gh api "repos/$REPO/actions/runs/$candidate_run/artifacts?per_page=100" \
+                --jq '.artifacts[] | select(.name == "profile-main" and (.expired | not)) | [.id, .size_in_bytes] | @tsv' |
+                sed -n '1p')
+              if [ -n "$artifact_line" ]; then
+                base_artifact_line=$artifact_line
+                base_run_id=$candidate_run
+                break
+              fi
+            done
+            if [ -n "$base_artifact_line" ]; then
               break
             fi
+
+            now=$(date +%s)
+            active_count=$(printf '%s' "$matching" | jq 'map(select(.status != "completed")) | length')
+            if [ "$active_count" -eq 0 ]; then
+              failed_runs=$(printf '%s' "$matching" | jq -r '.[] | select(.status == "completed" and .conclusion != "success") | "\(.id):\(.conclusion)"')
+              if [ -n "$failed_runs" ]; then
+                echo "::error::Profile run(s) on main for base SHA $BASE_SHA did not succeed: $failed_runs" >&2
+                exit 1
+              fi
+              if [ "$(printf '%s' "$matching" | jq 'length')" -gt 0 ]; then
+                echo "::error::No unexpired profile-main artifact from a successful Profile run on main for base SHA $BASE_SHA" >&2
+                exit 1
+              fi
+              if [ $((now - no_match_start)) -ge 30 ]; then
+                echo "::error::No Profile workflow run on main for base SHA $BASE_SHA appeared within 30 seconds" >&2
+                exit 1
+              fi
+            fi
+            if [ $((now - wait_start)) -ge 300 ]; then
+              echo "::error::Timed out after 300 seconds waiting for profile-main artifact for base SHA $BASE_SHA" >&2
+              exit 1
+            fi
+            sleep 10
           done
-          if [ -z "$base_artifact_line" ]; then
-            echo "::error::No unexpired profile-main artifact from a successful Profile run on main for base SHA $base_sha" >&2
-            exit 1
-          fi
+
           pr_artifact_line=$(gh api "repos/$REPO/actions/runs/$run_id/artifacts?per_page=100" \
             --jq '.artifacts[] | select(.name == "profile-pr" and (.expired | not)) | [.id, .size_in_bytes] | @tsv' |
             sed -n '1p')
           if [ -z "$pr_artifact_line" ]; then
-            echo "::error::Profile run $run_id has no unexpired profile-pr artifact" >&2
+            echo "::error::Profile run $run_id has no unexpired profile-pr artifact for PR #$PR_NUMBER" >&2
             exit 1
           fi
           {
-            echo "proceed=true"
-            echo "pr-number=$pr_number"
-            echo "base-sha=$base_sha"
-            echo "head-sha=$head_sha"
-            echo "merge-sha=$merge_sha"
-            echo "run-id=$run_id"
             echo "base-run-id=$base_run_id"
             echo "base-artifact-id=$(printf '%s' "$base_artifact_line" | cut -f1)"
             echo "base-artifact-bytes=$(printf '%s' "$base_artifact_line" | cut -f2)"
+            echo "capture-run-id=$run_id"
             echo "pr-artifact-id=$(printf '%s' "$pr_artifact_line" | cut -f1)"
             echo "pr-artifact-bytes=$(printf '%s' "$pr_artifact_line" | cut -f2)"
           } >> "$GITHUB_OUTPUT"
       - name: Download and validate artifacts
-        if: steps.identity.outputs.proceed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BASE_ARTIFACT_ID: ${{ steps.identity.outputs.base-artifact-id }}
-          BASE_ARTIFACT_BYTES: ${{ steps.identity.outputs.base-artifact-bytes }}
-          PR_ARTIFACT_ID: ${{ steps.identity.outputs.pr-artifact-id }}
-          PR_ARTIFACT_BYTES: ${{ steps.identity.outputs.pr-artifact-bytes }}
+          BASE_ARTIFACT_ID: ${{ steps.baseline.outputs.base-artifact-id }}
+          BASE_ARTIFACT_BYTES: ${{ steps.baseline.outputs.base-artifact-bytes }}
+          PR_ARTIFACT_ID: ${{ steps.baseline.outputs.pr-artifact-id }}
+          PR_ARTIFACT_BYTES: ${{ steps.baseline.outputs.pr-artifact-bytes }}
         run: |
           set -euo pipefail
           mkdir -p .boreen/main .boreen/pr
@@ -202,18 +354,17 @@ jobs:
           download_artifact "$PR_ARTIFACT_ID" "$PR_ARTIFACT_BYTES" target .boreen/pr/profile.pprof
       - name: Generate report
         id: generate
-        if: steps.identity.outputs.proceed == 'true'
         env:
-          BASE_SHA: ${{ steps.identity.outputs.base-sha }}
-          HEAD_SHA: ${{ steps.identity.outputs.head-sha }}
-          MERGE_SHA: ${{ steps.identity.outputs.merge-sha }}
-          BASE_RUN_ID: ${{ steps.identity.outputs.base-run-id }}
-          CAPTURE_RUN_ID: ${{ steps.identity.outputs.run-id }}
-          PR_NUMBER: ${{ steps.identity.outputs.pr-number }}
+          BASE_SHA: ${{ needs.context.outputs.base-sha }}
+          CAPTURED_HEAD_SHA: ${{ needs.context.outputs.captured-head-sha }}
+          MERGE_SHA: ${{ needs.context.outputs.merge-sha }}
+          BASE_RUN_ID: ${{ steps.baseline.outputs.base-run-id }}
+          CAPTURE_RUN_ID: ${{ steps.baseline.outputs.capture-run-id }}
+          PR_NUMBER: ${{ needs.context.outputs.pr-number }}
         run: |
           set -euo pipefail
-          base_capture="main baseline profile at base SHA ${BASE_SHA} from Profile run ${BASE_RUN_ID}"
-          target_capture="PR #${PR_NUMBER} profile at head SHA ${HEAD_SHA} and merge SHA ${MERGE_SHA} from Profile run ${CAPTURE_RUN_ID}; single captures from separate GitHub-hosted runner runs"
+          base_capture="main baseline profile at base SHA ${BASE_SHA} from Profile run ${BASE_RUN_ID}; single sampled capture on a GitHub-hosted runner, approximate"
+          target_capture="PR #${PR_NUMBER} profile at captured head SHA ${CAPTURED_HEAD_SHA} and merge SHA ${MERGE_SHA} from Profile run ${CAPTURE_RUN_ID}; single sampled capture on a GitHub-hosted runner, approximate"
           sh scripts/build-profile-report.sh \
             .boreen/main/profile.pprof \
             .boreen/pr/profile.pprof \
@@ -222,10 +373,10 @@ jobs:
             "$target_capture"
           echo "published=true" >> "$GITHUB_OUTPUT"
       - name: Upload report artifact
-        if: steps.identity.outputs.proceed == 'true'
+        if: steps.generate.outputs.published == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: boreen-report-pr-${{ steps.identity.outputs.pr-number }}
+          name: boreen-report-pr-${{ needs.context.outputs.pr-number }}
           path: |
             boreen-report/boreen-pr-report.html
             boreen-report/boreen-pr-report.json
@@ -233,38 +384,110 @@ jobs:
           if-no-files-found: error
 
   comment:
-    needs: report
-    if: needs.report.outputs.published == 'true'
+    needs: [context, report]
+    if: always() && needs.context.outputs.proceed == 'true' && needs.context.outputs.pr-number != '' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       pull-requests: write
+    concurrency:
+      group: profile-report-comment-${{ github.event.workflow_run.pull_requests[0].number || format('{0}:{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
+      cancel-in-progress: true
     steps:
       - name: Upsert PR comment
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ needs.report.outputs.pr-number }}
-          RUN_ID: ${{ github.run_id }}
-          SERVER_URL: ${{ github.server_url }}
+          PR_NUMBER: ${{ needs.context.outputs.pr-number }}
+          CAPTURED_HEAD_SHA: ${{ needs.context.outputs.captured-head-sha }}
+          CURRENT_HEAD_SHA: ${{ needs.context.outputs.current-head-sha }}
+          STALE: ${{ needs.context.outputs.stale }}
+          REPORT_RESULT: ${{ needs.report.result }}
+          REPORT_PUBLISHED: ${{ needs.report.outputs.published }}
         run: |
           set -euo pipefail
           marker='<!-- boreen-profile-report -->'
+          is_sha() {
+            case "$1" in
+              *[!0-9a-f]*) return 1 ;;
+            esac
+            [ "${#1}" -eq 40 ]
+          }
+          is_positive_int() {
+            case "$1" in
+              ''|*[!0-9]*) return 1 ;;
+            esac
+            [ "$1" -gt 0 ]
+          }
+          if ! is_positive_int "$PR_NUMBER"; then
+            echo "::error::Invalid pull request number for comment" >&2
+            exit 1
+          fi
+          if ! is_sha "$CAPTURED_HEAD_SHA" || ! is_sha "$CURRENT_HEAD_SHA"; then
+            echo "::error::Invalid head SHA for PR #$PR_NUMBER comment" >&2
+            exit 1
+          fi
+          if [ "$REPORT_RESULT" = "cancelled" ] && [ "$REPORT_PUBLISHED" != "true" ]; then
+            echo "Report job was cancelled or superseded; leaving comment unchanged."
+            exit 0
+          fi
+          conclusion=$(jq -r '.workflow_run.conclusion // empty' "$GITHUB_EVENT_PATH")
+          run_id=${GITHUB_RUN_ID:?}
+          if ! is_positive_int "$run_id"; then
+            echo "::error::Invalid Profile Report run id" >&2
+            exit 1
+          fi
+          server_url=${GITHUB_SERVER_URL:?}
+          run_url="${server_url}/${REPO}/actions/runs/${run_id}"
           artifact="boreen-report-pr-${PR_NUMBER}"
-          run_url="${SERVER_URL}/${REPO}/actions/runs/${RUN_ID}"
-          body=$(printf '%s\n' \
-            "$marker" \
-            "Boreen profile report published for PR #${PR_NUMBER}." \
-            "" \
-            "Download artifact \`${artifact}\` (\`boreen-pr-report.html\` and \`boreen-pr-report.json\`) from the [Profile Report workflow run](${run_url})." \
-            "" \
-            "The profiles are single captures from separate GitHub-hosted runner runs. Treat the report as a map for scrutiny, not a regression gate.")
-          existing=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.user.login == "github-actions[bot]") | select(.body | contains("<!-- boreen-profile-report -->")) | .id' |
-            sed -n '1p')
+
+          if [ "$REPORT_RESULT" = "success" ] && [ "$REPORT_PUBLISHED" = "true" ] && [ "$STALE" != "true" ] && [ "$conclusion" = "success" ]; then
+            body=$(printf '%s\n' \
+              "$marker" \
+              "Boreen profile report published for PR #${PR_NUMBER}." \
+              "" \
+              "Download artifact \`${artifact}\` (\`boreen-pr-report.html\` and \`boreen-pr-report.json\`) from the [Profile Report workflow run](${run_url})." \
+              "" \
+              "Captured head SHA: \`${CAPTURED_HEAD_SHA}\`." \
+              "" \
+              "The report compares single sampled captures from separate GitHub-hosted runner runs, so the results are approximate. Treat it as a map for scrutiny, not a regression gate.")
+          else
+            if [ "$STALE" = "true" ]; then
+              reason="The pull request head moved after the capture, so the report was not published."
+            elif [ "$conclusion" != "success" ]; then
+              reason="The Profile capture run did not succeed, so no report was published."
+            elif [ "$REPORT_RESULT" != "success" ]; then
+              reason="The Profile Report run failed before producing a report, for example because the main baseline for the captured base SHA was unavailable."
+            else
+              reason="The Profile Report run was skipped or did not publish a report."
+            fi
+            body=$(printf '%s\n' \
+              "$marker" \
+              "Boreen profile report unavailable for PR #${PR_NUMBER}." \
+              "" \
+              "$reason" \
+              "" \
+              "Captured head SHA: \`${CAPTURED_HEAD_SHA}\`." \
+              "Current head SHA: \`${CURRENT_HEAD_SHA}\`." \
+              "" \
+              "See the [Profile Report workflow run](${run_url}) for details.")
+          fi
+
+          existing_ids=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" |
+            jq -rs --arg marker "$marker" '(add // []) | .[] | select(.user.login == "github-actions[bot]") | select(.body | contains($marker)) | .id')
+          existing=$(printf '%s\n' "$existing_ids" | sed '/^$/d' | sed -n '1p')
           if [ -n "$existing" ]; then
+            if ! is_positive_int "$existing"; then
+              echo "::error::Invalid existing comment id" >&2
+              exit 1
+            fi
             jq -n --arg body "$body" '{body: $body}' |
               gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input - >/dev/null
+            printf '%s\n' "$existing_ids" | sed '/^$/d' | tail -n +2 | while read -r duplicate_id; do
+              if is_positive_int "$duplicate_id"; then
+                gh api -X DELETE "repos/${REPO}/issues/comments/${duplicate_id}" >/dev/null
+              fi
+            done
           else
             jq -n --arg body "$body" '{body: $body}' |
               gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" --input - >/dev/null
