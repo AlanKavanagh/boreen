@@ -1,0 +1,13 @@
+{"_type":"ptag","name":"JSON_OUTPUT_VERSION","path":"1.0","pattern":"in development"}
+{"_type":"tag","name":"OrderService","path":"orders-service/src/orders.py","line":1,"kind":"class"}
+{"_type":"tag","name":"create_order","path":"orders-service/src/orders.py","line":12,"kind":"method","scope":"OrderService","signature":"(order_id)"}
+{"_type":"tag","name":"only_order_entry","path":"orders-service/src/orders.py","line":30,"kind":"method","scope":"OrderService","signature":"()"}
+{"_type":"tag","name":"BillingService","path":"billing-service/src/billing.py","line":1,"kind":"class"}
+{"_type":"tag","name":"charge_card","path":"billing-service/src/billing.py","line":10,"kind":"method","scope":"BillingService","signature":"(amount)"}
+{"_type":"tag","name":"refund","path":"billing-service/src/billing.py","line":26,"kind":"method","scope":"BillingService","signature":"(amount)"}
+{"_type":"tag","name":"InventoryService","path":"inventory-service/src/inventory.py","line":1,"kind":"class"}
+{"_type":"tag","name":"reserve_stock","path":"inventory-service/src/inventory.py","line":8,"kind":"method","scope":"InventoryService","signature":"(sku)"}
+{"_type":"tag","name":"release_stock","path":"inventory-service/src/inventory.py","line":24,"kind":"method","scope":"InventoryService","signature":"(sku)"}
+{"_type":"tag","name":"OrdersRepository","path":"orders-service/src/repository.py","line":1,"kind":"class"}
+{"_type":"tag","name":"save_order","path":"orders-service/src/repository.py","line":7,"kind":"method","scope":"OrdersRepository","signature":"(order)"}
+{"_type":"tag","name":"test_create_order","path":"tests/test_orders.py","line":1,"kind":"function","signature":"()"}

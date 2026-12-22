@@ -1,0 +1,55 @@
+{
+  "recording": {
+    "events": [
+      {"type": "jdk.CPULoad", "values": {"jvmUser": 0.44}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.BillingService"}, "name": "chargeCard"}, "lineNumber": 10},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}},
+      {"type": "jdk.ExecutionSample", "values": {"stackTrace": {"frames": [
+        {"method": {"type": {"name": "com.acme.InventoryService"}, "name": "reserveStock"}, "lineNumber": 8},
+        {"method": {"type": {"name": "com.acme.OrderService"}, "name": "createOrder"}, "lineNumber": 12},
+        {"method": {"type": {"name": "com.acme.App"}, "name": "main"}, "lineNumber": 1}
+      ]}}}
+    ]
+  }
+}

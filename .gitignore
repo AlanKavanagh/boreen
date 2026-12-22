@@ -1,0 +1,78 @@
+# Build artifacts
+/target/
+**/target/
+/out/
+/dist/
+/build/
+/_site/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.wasm
+
+# Caches / temporary data
+.cache/
+.boreen/
+.tmp/
+tmp/
+temp/
+*.tmp
+*.swp
+*.swo
+*~
+
+# Logs and coverage
+*.log
+coverage/
+*.profraw
+*.profdata
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node / JS
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.next/
+.nuxt/
+.parcel-cache/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Local harness skills
+.agents/skills/impeccable/
+.codex/
+.opencode/commands/impeccable.md
+.opencode/skills/impeccable/
+
+# Editors / IDEs
+.idea/
+.vscode/
+*.iml
+*.code-workspace
+.history/
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+.agents/skills/
+.impeccable/
+.opencode/
+openspec/

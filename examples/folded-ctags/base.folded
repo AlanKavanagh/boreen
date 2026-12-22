@@ -1,0 +1,16 @@
+# synthetic folded stacks for the acme example
+OrderService::create_order;BillingService::charge_card 600
+OrderService::create_order 80
+BillingService::charge_card;OrdersRepository::save_order 70
+BillingService::charge_card 60
+InventoryService::reserve_stock;OrdersRepository::save_order 50
+OrdersRepository::save_order 40
+InventoryService::release_stock 25
+OrderService::only_order_entry 15
+BillingService::refund 12
+OrdersRepository::save_order;InventoryService::release_stock 8
+InventoryService::reserve_stock;InventoryService::release_stock 6
+OrderService::create_order;BillingService::refund 4
+BillingService::charge_card;BillingService::refund 3
+OrdersRepository::save_order 2
+# end

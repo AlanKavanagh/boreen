@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Boreen execution diff</title>
+<style>
+__STYLE__
+</style>
+</head>
+<body data-version="__VERSION__">
+<header>
+  <h1>Boreen execution diff</h1>
+  <span class="sep"></span>
+  <span id="layer-buttons" role="group" aria-label="Hierarchy layer"></span>
+  <span class="sep"></span>
+  <button id="btn-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+  <button id="btn-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+  <button id="btn-fit" type="button" title="Fit the whole layout in view (F)" aria-label="Fit whole layout in view">Fit view</button>
+  <button id="btn-reset" type="button" title="Reset pan and zoom to 1:1" aria-label="Reset pan and zoom">Reset view</button>
+  <button id="btn-toggle-review" type="button" title="Collapse or expand the review rail" aria-label="Toggle review rail" aria-expanded="true">Review</button>
+  <button id="btn-toggle-details" type="button" title="Collapse or expand the details panel" aria-label="Toggle details panel" aria-expanded="true">Details</button>
+  <span id="focus-chip"></span>
+  <span id="sample-chip" class="chip sample-chip"></span>
+</header>
+<div id="filterbar">
+  <label class="ctl"><input type="checkbox" id="chk-hide-tests"/> Hide tests/benches</label>
+  <label class="ctl" id="coverage-filter" hidden><input type="checkbox" id="chk-uncovered"/> Uncovered/partial only</label>
+  <label class="ctl find-ctl">Find <input type="search" id="find-input" list="find-options" placeholder="symbol or file" aria-label="Jump to symbol or file"/></label>
+  <datalist id="find-options"></datalist>
+  <details id="secondary-filters" class="filter-disclosure">
+    <summary id="filters-summary">Filters · materiality ≥1%</summary>
+    <div class="filter-group">
+      <label class="ctl" title="Hide deltas below the minimum share of total samples"><input type="checkbox" id="chk-material"/> Material only (≥ min share)</label>
+      <label class="ctl" title="A delta is material when its share of total samples is at least this percent">Min share <input type="number" id="min-share" min="0" max="100" step="0.1" value="1" aria-label="Minimum material share percent"/>%</label>
+      <label class="ctl" title="Limit visible nodes per layer; applies to the symbol layer on load">Top nodes <select id="top-n" aria-label="Top nodes per layer">
+        <option value="20">20</option>
+        <option value="40">40</option>
+        <option value="80">80</option>
+        <option value="0">All</option>
+      </select></label>
+      <label class="ctl" title="Hide edges with weight below this raw sample count">Min edge weight <input type="number" id="min-edge" min="0" step="1" value="0" aria-label="Minimum edge weight"/></label>
+      <button type="button" id="btn-reset-filters" title="Restore model default filters" aria-label="Reset filters">Reset filters</button>
+    </div>
+  </details>
+</div>
+<main>
+  <aside id="review-rail" aria-label="Review brief and triage">
+    <section id="brief">
+      <div class="panel-head"><button type="button" class="panel-toggle" id="btn-toggle-brief" aria-expanded="true" aria-label="Collapse 30-second PR brief" title="Collapse 30-second PR brief">▾</button><h2>30-second PR brief</h2><span class="note" id="brief-note"></span></div>
+      <ul id="brief-list"></ul>
+    </section>
+    <section id="triage">
+      <div class="panel-head"><button type="button" class="panel-toggle" id="btn-toggle-triage" aria-expanded="true" aria-label="Collapse triage" title="Collapse triage">▾</button><h2>Triage</h2><span class="note" id="triage-note"></span></div>
+      <div id="triage-body"></div>
+    </section>
+  </aside>
+  <div id="graph-col">
+    <div id="graph-wrap">
+      <svg id="graph" xmlns="http://www.w3.org/2000/svg" tabindex="0" role="group" aria-label="Execution diff graph. Drag or use arrow keys to pan, plus and minus to zoom, F to fit, Escape to clear selection."></svg>
+      <div id="identity-card" role="tooltip" hidden></div>
+      <div id="empty-state"__EMPTY_HIDDEN__><span id="empty-state-text">No profile-observed changes.</span><div id="empty-state-actions" class="empty-state-actions"></div></div>
+      <div id="status" role="status" aria-live="polite"></div>
+    </div>
+  </div>
+  <aside id="details" aria-label="Details and overview"></aside>
+</main>
+<script type="application/json" id="boreen-profile-diff">__MODEL_JSON__</script>
+<script>
+__SCRIPT__
+</script>
+</body>
+</html>
