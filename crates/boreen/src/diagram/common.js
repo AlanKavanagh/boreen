@@ -165,4 +165,28 @@ C4View.compareNodes = function (ctx, a, b) {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 };
 
+C4View.ignoredDeltaTotal = function (summary) {
+  const ignored = summary && summary.ignored;
+  if (!ignored) return 0;
+  return ["symbol_nodes_added", "symbol_nodes_removed", "symbol_nodes_changed",
+    "symbol_edges_added", "symbol_edges_removed"].reduce(function (total, key) {
+    return total + (Number(ignored[key]) || 0);
+  }, 0);
+};
+
+C4View.ignoredLowSupportNote = function (summary, defaults) {
+  const total = C4View.ignoredDeltaTotal(summary);
+  if (total <= 0) return "";
+  const raw = Number(defaults && defaults.materiality_pct);
+  const threshold = Number.isFinite(raw) ? raw : 0;
+  return total + " low-support symbol delta" + (total === 1 ? "" : "s") +
+    " ignored below " + threshold + "% support";
+};
+
+C4View.noSignificantChangesText = function (summary, defaults) {
+  const note = C4View.ignoredLowSupportNote(summary, defaults);
+  if (!note) return "No profile-observed changes.";
+  return "No significant profile-observed changes. " + note + ".";
+};
+
 if (typeof module !== "undefined" && module.exports) module.exports = C4View;

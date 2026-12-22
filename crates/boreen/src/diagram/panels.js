@@ -230,7 +230,7 @@ function renderBrief() {
   clear(list);
   if (!applicable.length) {
     note.textContent = "";
-    list.appendChild(htmlEl("li", "No profile-observed changes."));
+    list.appendChild(htmlEl("li", V.noSignificantChangesText(summary, defaults)));
     appendCoverageBriefLine(list);
     return;
   }
@@ -248,6 +248,10 @@ function renderBrief() {
   const materialityOn = state.materialOnly && state.materialityPct > 0;
   const hiddenThing = info.foldedNodes + info.foldedEdges;
   const noteBits = [];
+  const ignoredNote = V.ignoredLowSupportNote(summary, defaults);
+  if (ignoredNote) {
+    noteBits.push(ignoredNote);
+  }
   if (state.hideTests && hiddenTests.count > 0) {
     noteBits.push(hiddenTestNote(hiddenTests) + " (uncheck Hide tests/benches to include)");
   }
@@ -670,7 +674,7 @@ function provenanceCaveat() {
 }
 
 function statusText() {
-  if (!applicable.length) return "No profile-observed changes";
+  if (!applicable.length) return V.noSignificantChangesText(summary, defaults);
   const data = currentPartition();
   const bits = [state.layer + " layer"];
   const nodeText = data.counts.materialNodeCount + (data.counts.residualCount ? " + " + data.counts.residualCount + " residual" : "") + " of " + data.counts.rawNodes + " node deltas";
@@ -923,7 +927,9 @@ function renderDetails() {
     }
     el.appendChild(htmlEl("h3", "Applicable layers"));
     if (!applicable.length) {
-      el.appendChild(htmlEl("p", "No applicable layers. The base and target profiles have the same observed structure."));
+      el.appendChild(htmlEl("p", V.ignoredLowSupportNote(summary, defaults)
+        ? "No applicable layers. " + V.noSignificantChangesText(summary, defaults)
+        : "No applicable layers. The base and target profiles have the same observed structure."));
     } else {
       const p = htmlEl("p");
       applicable.forEach(function (layer) {

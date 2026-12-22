@@ -8,11 +8,13 @@ Each side of a diff becomes a directed profile graph. Boreen compares the graphs
 - **Edges:** adjacent resolved symbol pairs after duplicate collapse.
 - **Weights:** stack sample counts aggregated per symbol and edge.
 
-Boreen adds or removes nodes by presence and marks a node changed when its incident edges change. It adds or removes edges by endpoint pair only. A change in raw sample weight never adds or removes an edge.
+Before topology classification, Boreen filters each side's observed graph to supported symbol nodes and edges. An item is supported when its share of that side's total samples is at least `defaults.materiality_pct` (`--min-share`, default `1.0`). A threshold of `0` treats every observed item as supported and restores all observed topology. A supported edge's endpoint nodes carry at least the edge weight, so endpoints remain supported.
+
+Boreen adds or removes nodes from supported presence and marks a supported node changed when its supported incident edges change. It adds or removes edges from supported edge sets only. A change in raw sample weight never adds or removes an edge. Low-support symbol differences are not classified; Boreen counts them by kind in the optional `summary.ignored` block and omits them from layer rollups. Summary observed counts (`base_symbols`, `target_symbols`, `base_edges`, `target_edges`, frames, and sample totals) still report the full observed graphs.
 
 Every node and edge also carries its share of total profile samples. The report compares raw counts as normalized percentages and percentage-point (`pp`) deltas across runs of different length.
 
-Rollups cover `system`, `container`, `component`, and `symbol`. Rollups omit self-edges. Boreen marks a parent node changed when descendants change, but a layer is only applicable when it has an added or removed node or an added or removed rolled-up edge.
+Rollups cover `system`, `container`, `component`, and `symbol`. Rollups use supported topology and omit self-edges. Boreen marks a parent node changed when supported descendants change, but a layer is only applicable when it has an added or removed supported node or an added or removed rolled-up supported edge. Low-support differences therefore cannot mark parent nodes changed, contribute to risk counts, or make a layer applicable. The report's Min share control only filters supported deltas further into residuals; lowering it cannot restore ignored low-support differences. Rebuild with a lower `--min-share` or `0` to include them.
 
 ## Node risk scores
 

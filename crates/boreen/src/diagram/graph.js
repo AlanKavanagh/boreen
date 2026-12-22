@@ -117,7 +117,7 @@ function renderGraph() {
   if (!hasLayers) {
     empty.hidden = false;
     svg.style.display = "none";
-    document.getElementById("empty-state-text").textContent = "No profile-observed changes.";
+    document.getElementById("empty-state-text").textContent = V.noSignificantChangesText(summary, defaults);
     clear(document.getElementById("empty-state-actions"));
     clear(svg);
     return;

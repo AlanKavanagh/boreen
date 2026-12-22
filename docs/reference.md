@@ -23,7 +23,7 @@ boreen diff <BASE_PROFILE> <TARGET_PROFILE> [OPTIONS]
 | `--base-coverage <FILE>` / `--target-coverage <FILE>` | Optional per-side LCOV `.info` coverage tracefile. Omitting both keeps output unchanged |
 | `--hide-tests` | Explicitly hide test and benchmark symbols. This is already the default |
 | `--show-tests` | Include test and benchmark symbols in the default report view. Conflicts with `--hide-tests` |
-| `--min-share <PCT>` | Materiality threshold as percent of total samples. Defaults to `1.0`. `0` disables it |
+| `--min-share <PCT>` | Support and materiality threshold as percent of each side's total samples. Observed symbol nodes and edges below it are excluded from topology deltas and rollups. Defaults to `1.0`. `0` disables support gating and restores all observed topology |
 
 ### Command examples
 
@@ -171,6 +171,7 @@ The review rail holds the brief, collapsible with the ▾ toggle:
 
 - A runtime topology sentence for the symbol layer. It names material symbol shifts by change kind, newly hot and removed material edges, and active filters.
 - Folded node and edge counts, with the number of residual nodes that represent them.
+- When the model factored out low-support symbol differences, a note names the ignored delta count and `defaults.materiality_pct`. When no layer is applicable but ignored deltas exist, the brief and graph empty state say there are no significant profile-observed changes and name the ignored count and threshold instead of reporting no profile-observed changes.
 - A hidden-test note with the hidden test symbol delta count and the largest excluded max-side share. It shows `Hide tests/benches` when tests are hidden.
 - The top three normalized share moves, with raw deltas and approximate 95% sampling bounds when applicable.
 - The top two or three files worth opening. Each is clickable and selects and promotes the strongest symbol shift in that file.
@@ -201,7 +202,7 @@ The rail also holds the triage tables, collapsible with the ▾ toggle:
 - **Uncovered/partial only.** Shown only when coverage data is present. It hides nodes and edges whose applicable-side coverage is `covered` or `unknown`, and keeps `uncovered` and `partial` items.
 - **Find.** Jumps to a filtered symbol or file. Options and matching follow the shared filtered symbol set and update after Hide tests or coverage changes.
 - Secondary controls live in a collapsed **Filters** disclosure. Its summary names the active materiality, for example `Filters · materiality ≥1%`:
-  - **Material only / Min share %.** The default 1.0% applies to node and edge deltas using the larger of the base and target share. A node stays material when its own share meets the threshold or it is an endpoint of a material edge. Suppressed node and edge deltas fold into one dashed residual node per layer group. Selecting a residual lists its suppressed deltas. Choosing one promotes it into the graph. Promotion survives threshold changes and row caps, but not Hide tests or coverage. `0` disables materiality and residuals.
+  - **Material only / Min share %.** The default 1.0% applies to supported node and edge deltas using the larger of the base and target share. A node stays material when its own share meets the threshold or it is an endpoint of a material edge. Suppressed node and edge deltas fold into one dashed residual node per layer group. Selecting a residual lists its suppressed deltas. Choosing one promotes it into the graph. Promotion survives threshold changes and row caps, but not Hide tests or coverage. `0` disables materiality and residuals. This report filter only affects supported deltas already classified into the model; it cannot restore ignored low-support deltas. Support gating at build time uses `--min-share` per side on observed symbol nodes and edges, defaults to 1.0%, and records factored low-support differences in `summary.ignored`. Rebuild with a lower `--min-share` or `0` to include them.
   - **Top nodes.** At the symbol layer this defaults to 40 by normalized share delta and incident weight. `All` shows everything. Endpoints of drawn material edges, promoted items, the selected node, and residual nodes are kept past the cap. Edges with both endpoints below the cap are dropped.
   - **Min edge weight.** Hides material edges below a raw weight threshold. It runs before Top nodes and affects the incident weight used for ranking.
 - **Reset filters** restores every model-defaulted control. Hide tests/benches returns to `defaults.hide_tests`. Material only returns to `defaults.materiality_pct > 0`. Min share returns to `defaults.materiality_pct`. Coverage filter is off, Min edge weight is 0, focus is empty, and Top nodes returns to 40 at the symbol layer or All otherwise. It clears promotions, selection, and view state. When tests are hidden and explain an empty graph, the empty state also offers a `Show tests` action.
@@ -238,3 +239,5 @@ Sampling intervals use Wilson per-side 95% score intervals combined with the New
 ### Serialized model
 
 The report embeds the model as `<script type="application/json" id="boreen-profile-diff">` with `schema_version: 1`. The payload is escaped to prevent `</script>` injection. Identical inputs produce byte-identical HTML and JSON. `--json` emits the same model for downstream tools.
+
+Summary observed counts (`base_symbols`, `target_symbols`, `base_edges`, `target_edges`, frames, and sample totals) cover the full observed graphs. Symbol delta counts cover supported topology only. When support gating factors out low-support symbol differences, `summary.ignored` carries `symbol_nodes_added`, `symbol_nodes_removed`, `symbol_nodes_changed`, `symbol_edges_added`, and `symbol_edges_removed`; the field is omitted when all counts are zero.

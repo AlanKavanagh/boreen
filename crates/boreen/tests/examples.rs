@@ -168,12 +168,31 @@ fn folded_ctags_example_shows_expected_signals() {
         })
         .expect("material added edge");
     assert_eq!(material["weight_target"], 600);
+    assert_eq!(model["summary"]["symbol_nodes_added"], 1);
+    assert_eq!(model["summary"]["symbol_nodes_changed"], 2);
+    assert_eq!(model["summary"]["symbol_edges_added"], 1);
+    assert_eq!(model["summary"]["symbol_edges_removed"], 0);
+    let ignored = &model["summary"]["ignored"];
+    assert_eq!(ignored["symbol_nodes_added"], 1);
+    assert_eq!(ignored["symbol_nodes_changed"], 1);
+    assert_eq!(ignored["symbol_edges_added"], 3);
+    assert_eq!(ignored["symbol_edges_removed"], 0);
     assert!(
         !nodes
             .iter()
             .any(|n| n["id"].as_str().unwrap().contains("save_order")),
         "edge-preserving weight shift must not be a delta node"
     );
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["id"].as_str().unwrap().contains("send_receipt")),
+        "low-support notification symbol is ignored"
+    );
+    assert!(added_edges.iter().all(|e| {
+        !e["from"].as_str().unwrap().contains("send_receipt")
+            && !e["to"].as_str().unwrap().contains("send_receipt")
+    }));
     let create = nodes
         .iter()
         .find(|n| n["id"] == "acme:orders-service:OrderService::OrderService__create_order")
@@ -191,11 +210,7 @@ fn folded_ctags_example_shows_expected_signals() {
 
     let view = node_view(&model, "symbol", true);
     assert_eq!(view["hidden"]["count"], 1);
-    assert!(view["residualNodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|r| r["suppressedEdgeCount"].as_u64().unwrap() > 0));
+    assert!(view["residualNodes"].as_array().unwrap().is_empty());
     assert!(!view["nodeIds"]
         .as_array()
         .unwrap()
@@ -208,11 +223,7 @@ fn folded_ctags_example_shows_expected_signals() {
         .iter()
         .any(|id| id.as_str().unwrap().contains("test_create_order")));
     let component = node_view(&model, "component", true);
-    assert!(component["residualNodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|r| r["suppressedEdgeCount"].as_u64().unwrap() > 0));
+    assert!(component["residualNodes"].as_array().unwrap().is_empty());
 
     let mut shown_args = args.clone();
     shown_args.push("--show-tests");
