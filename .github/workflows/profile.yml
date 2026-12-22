@@ -11,12 +11,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: profile-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   capture:
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('profile-pr-{0}', github.ref) || format('profile-main-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
