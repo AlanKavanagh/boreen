@@ -38,7 +38,6 @@ cargo run -p boreen -- --help
 | --- | --- |
 | `install.sh` | POSIX installer used by the README one-liners |
 | `scripts/build-pages.sh <out-dir> [binary]` | Builds the example site from the fixtures. The binary defaults to `target/release/boreen` |
-| `scripts/build-pages.sh <out-dir> [binary]` | Builds the example site from the fixtures. The binary defaults to `target/release/boreen` |
 | `scripts/build-profile-report.sh <base.pprof> <target.pprof> <output-dir> <base-capture-text> <target-capture-text>` | Builds a profile report under a time limit and output caps. Reads `BOREEN_BIN` or defaults to `target/release/boreen` |
 | `scripts/test-install.sh` | Exercises `install.sh` against a local stub release server |
 
