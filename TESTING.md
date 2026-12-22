@@ -75,16 +75,16 @@ Build a report from two relative profile paths at the repository root:
 
 ```sh
 cargo build -p boreen --release
-sh scripts/build-profile-report.sh examples/pprof/base.pprof examples/pprof/target.pprof .boreen/report \
+sh scripts/build-profile-report.sh examples/pprof/base.pprof examples/pprof/target.pprof boreen-report \
   "base capture" "target capture"
 ```
 
 `BOREEN_BIN` overrides the default `target/release/boreen`. The script rejects absolute or `..` profile paths, enforces a 180-second time limit and a 50 MiB cap per file, and deletes partial outputs on failure. Verify the HTML and JSON exist and contain no host paths:
 
 ```sh
-ls -l .boreen/report/boreen-pr-report.html .boreen/report/boreen-pr-report.json
+ls -l boreen-report/boreen-pr-report.html boreen-report/boreen-pr-report.json
 grep -F -e /home/ -e /Users/ -e "$PWD" \
-  .boreen/report/boreen-pr-report.html .boreen/report/boreen-pr-report.json
+  boreen-report/boreen-pr-report.html boreen-report/boreen-pr-report.json
 ```
 
 The `grep` command must exit non-zero with no matches. Passing a forbidden string such as `/Users/` in either provenance argument must fail and remove the output files.

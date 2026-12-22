@@ -65,7 +65,7 @@ Build a report from two relative profile paths at the repository root:
 
 ```sh
 cargo build -p boreen --release
-sh scripts/build-profile-report.sh examples/pprof/base.pprof examples/pprof/target.pprof .boreen/report \
+sh scripts/build-profile-report.sh examples/pprof/base.pprof examples/pprof/target.pprof boreen-report \
   "main baseline" "PR target"
 ```
 

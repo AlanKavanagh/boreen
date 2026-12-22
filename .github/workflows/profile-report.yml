@@ -217,7 +217,7 @@ jobs:
           sh scripts/build-profile-report.sh \
             .boreen/main/profile.pprof \
             .boreen/pr/profile.pprof \
-            .boreen/report \
+            boreen-report \
             "$base_capture" \
             "$target_capture"
           echo "published=true" >> "$GITHUB_OUTPUT"
@@ -227,8 +227,8 @@ jobs:
         with:
           name: boreen-report-pr-${{ steps.identity.outputs.pr-number }}
           path: |
-            .boreen/report/boreen-pr-report.html
-            .boreen/report/boreen-pr-report.json
+            boreen-report/boreen-pr-report.html
+            boreen-report/boreen-pr-report.json
           retention-days: 90
           if-no-files-found: error
 

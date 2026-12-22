@@ -5,6 +5,7 @@
 /dist/
 /build/
 /_site/
+/boreen-report/
 *.o
 *.a
 *.so
