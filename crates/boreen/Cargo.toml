@@ -20,6 +20,7 @@ tempfile = "3"
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
+pprof = { version = "0.15.0", features = ["prost-codec"] }
 
 [[bench]]
 name = "pipeline"
