@@ -1,0 +1,55 @@
+name: Bench
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Find previous successful run
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/bench.yml/runs?branch=main&status=success&per_page=20" --jq "[.workflow_runs[] | select(.id != ${GITHUB_RUN_ID})][0].id // empty")
+          echo "run-id=${run_id}" >> "$GITHUB_OUTPUT"
+      - name: Restore main baseline
+        if: steps.baseline.outputs.run-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: criterion-main
+          path: target/criterion
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.baseline.outputs.run-id }}
+      - name: Run pipeline benchmarks
+        run: cargo bench -p boreen --bench pipeline -- --save-baseline main
+      - name: Upload main baseline
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: criterion-main
+          path: target/criterion
+          retention-days: 90
+          if-no-files-found: error
+      - name: Upload benchmark report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: criterion-report
+          path: target/criterion
+          retention-days: 30
+          if-no-files-found: error
