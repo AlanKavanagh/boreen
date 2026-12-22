@@ -232,7 +232,7 @@ jobs:
               -f head_sha="$BASE_SHA" \
               -f per_page=100)
             matching=$(printf '%s' "$runs_json" | jq -c --arg sha "$BASE_SHA" \
-              '[.workflow_runs[] | select(.head_sha == $sha) | select(.branch == "main") | select(.event == "push" or .event == "workflow_dispatch")]')
+              '[.workflow_runs[] | select(.head_sha == $sha) | select(.head_branch == "main") | select(.event == "push" or .event == "workflow_dispatch")]')
             success_ids=$(printf '%s' "$matching" | jq -r '.[] | select(.status == "completed" and .conclusion == "success") | .id')
             for candidate_run in $success_ids; do
               artifact_line=$(gh api "repos/$REPO/actions/runs/$candidate_run/artifacts?per_page=100" \
