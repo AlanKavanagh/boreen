@@ -1,12 +1,7 @@
 use anyhow::{bail, Context, Result};
-use boreen::adapters::{parse_capture, AdapterInput};
-use boreen::coverage_input::parse_lcov;
-use boreen::ctags_input::parse_ctags_json;
 use boreen::diagram::render_diagram_html;
-use boreen::profile_diff::{build_diagram_model_from_resolved, DisplayDefaults, InputLabels};
-use boreen::resolve::resolve_capture;
-use boreen::tool_input::{generate_ctags_text, resolve_layer_context};
-use boreen::util::Side;
+use boreen::pipeline::{build_diff_model, DiffRequest};
+use boreen::profile_diff::DisplayDefaults;
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,51 +87,6 @@ struct DiffArgs {
     min_share: f64,
 }
 
-fn read_text(path: &Path, side: Side, kind: &str) -> Result<String> {
-    std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {side} {kind} '{}'", path.display()))
-}
-
-fn read_bytes(path: &Path, side: Side, kind: &str) -> Result<Vec<u8>> {
-    std::fs::read(path)
-        .with_context(|| format!("failed to read {side} {kind} '{}'", path.display()))
-}
-
-fn display_path(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-fn load_or_generate_ctags(
-    side: Side,
-    explicit: Option<&Path>,
-    repo: Option<&Path>,
-    rev: Option<&str>,
-    ctags_bin: Option<&Path>,
-) -> Result<(String, String)> {
-    if let Some(path) = explicit {
-        let text = read_text(path, side, "ctags")?;
-        return Ok((text, display_path(path)));
-    }
-    let Some(repo) = repo else {
-        bail!(
-            "no {side} ctags file supplied; pass --{side}-ctags or --repo for automatic ctags generation"
-        );
-    };
-    let text = generate_ctags_text(repo, rev, ctags_bin).with_context(|| {
-        format!(
-            "failed to auto-generate {side} ctags for repo '{}'{}",
-            repo.display(),
-            rev.map(|r| format!(" at rev '{r}'")).unwrap_or_default()
-        )
-    })?;
-    let label = format!(
-        "auto:{}@{}",
-        display_path(repo),
-        rev.filter(|r| !r.trim().is_empty()).unwrap_or("WORK")
-    );
-    Ok((text, label))
-}
-
 fn write_output(path: &Path, content: &str) -> Result<()> {
     if path.as_os_str() == "-" {
         print!("{content}");
@@ -154,156 +104,58 @@ fn write_output(path: &Path, content: &str) -> Result<()> {
 }
 
 fn run_diff(args: DiffArgs) -> Result<()> {
-    if !args.min_share.is_finite() || args.min_share < 0.0 {
-        bail!("--min-share must be a non-negative finite percent");
-    }
-    let context = resolve_layer_context(args.repo.as_deref(), args.system_name.as_deref());
-
-    let base_capture = parse_capture(
-        &AdapterInput {
-            bytes: read_bytes(&args.base_profile, Side::Base, "profile")?,
-            path: args.base_profile.clone(),
-        },
-        args.base_format.as_deref(),
-        Side::Base,
-    )
-    .with_context(|| {
-        format!(
-            "failed to parse base profile '{}'",
-            args.base_profile.display()
-        )
-    })?;
-    let target_capture = parse_capture(
-        &AdapterInput {
-            bytes: read_bytes(&args.target_profile, Side::Target, "profile")?,
-            path: args.target_profile.clone(),
-        },
-        args.target_format.as_deref(),
-        Side::Target,
-    )
-    .with_context(|| {
-        format!(
-            "failed to parse target profile '{}'",
-            args.target_profile.display()
-        )
-    })?;
-    let base_format_id = base_capture.format.to_string();
-    let target_format_id = target_capture.format.to_string();
-    let use_provenance = base_format_id != "folded"
-        || target_format_id != "folded"
-        || args.base_format.is_some()
-        || args.target_format.is_some();
-
-    let load_side_ctags = |side: Side,
-                           explicit: Option<&Path>,
-                           needs_ctags: bool,
-                           repo: Option<&Path>,
-                           rev: Option<&str>,
-                           ctags_bin: Option<&Path>|
-     -> Result<Option<(Vec<boreen::ctags_input::CtagsTag>, String)>> {
-        if !needs_ctags {
-            return Ok(None);
-        }
-        let repo_auto = repo.or_else(|| {
-            if explicit.is_none() {
-                Some(Path::new("."))
-            } else {
-                None
-            }
-        });
-        let (text, label) = load_or_generate_ctags(side, explicit, repo_auto, rev, ctags_bin)
-            .with_context(|| {
-                format!("{side} profile requires ctags to resolve frames without file or scope metadata")
-            })?;
-        let tags = parse_ctags_json(&text, side)
-            .with_context(|| format!("failed to parse {side} ctags '{label}'"))?;
-        Ok(Some((tags, label)))
-    };
-    let base_ctags = load_side_ctags(
-        Side::Base,
-        args.base_ctags.as_deref(),
-        args.base_ctags.is_some() || base_format_id == "folded" || base_capture.needs_ctags(),
-        args.repo.as_deref(),
-        args.base_rev.as_deref(),
-        args.ctags_bin.as_deref(),
-    )?;
-    let target_ctags = load_side_ctags(
-        Side::Target,
-        args.target_ctags.as_deref(),
-        args.target_ctags.is_some() || target_format_id == "folded" || target_capture.needs_ctags(),
-        args.repo.as_deref(),
-        args.target_rev.as_deref(),
-        args.ctags_bin.as_deref(),
-    )?;
-
-    let base_tags = base_ctags.as_ref().map(|(tags, _)| tags.as_slice());
-    let target_tags = target_ctags.as_ref().map(|(tags, _)| tags.as_slice());
-    let base_resolved = resolve_capture(base_capture, &context, args.repo.as_deref(), base_tags);
-    let target_resolved =
-        resolve_capture(target_capture, &context, args.repo.as_deref(), target_tags);
-    let base_ctags_label = base_ctags
-        .as_ref()
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| "not used (adapter metadata)".to_string());
-    let target_ctags_label = target_ctags
-        .as_ref()
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| "not used (adapter metadata)".to_string());
-
-    let base_coverage = match args.base_coverage.as_deref() {
-        Some(path) => {
-            let text = read_text(path, Side::Base, "coverage")?;
-            Some(parse_lcov(&text, Side::Base, &display_path(path))?)
-        }
-        None => None,
-    };
-    let target_coverage = match args.target_coverage.as_deref() {
-        Some(path) => {
-            let text = read_text(path, Side::Target, "coverage")?;
-            Some(parse_lcov(&text, Side::Target, &display_path(path))?)
-        }
-        None => None,
-    };
-
-    let inputs = InputLabels {
-        base_profile: display_path(&args.base_profile),
-        target_profile: display_path(&args.target_profile),
-        base_ctags: base_ctags_label,
-        target_ctags: target_ctags_label,
-        base_capture: args.base_capture.clone(),
-        target_capture: args.target_capture.clone(),
-        base_coverage: args.base_coverage.as_deref().map(display_path),
-        target_coverage: args.target_coverage.as_deref().map(display_path),
-        base_format: use_provenance.then(|| base_format_id.clone()),
-        target_format: use_provenance.then(|| target_format_id.clone()),
-        base_ctags_used: use_provenance.then_some(base_resolved.ctags_used),
-        target_ctags_used: use_provenance.then_some(target_resolved.ctags_used),
-    };
-    let hide_tests = if args.show_tests {
+    let DiffArgs {
+        base_profile,
+        target_profile,
+        base_format,
+        target_format,
+        repo,
+        base_rev,
+        target_rev,
+        base_ctags,
+        target_ctags,
+        ctags_bin,
+        html,
+        json,
+        system_name,
+        base_capture,
+        target_capture,
+        base_coverage,
+        target_coverage,
+        hide_tests,
+        show_tests,
+        min_share,
+    } = args;
+    let hide_tests = if show_tests {
         false
-    } else if args.hide_tests {
+    } else if hide_tests {
         true
     } else {
         DisplayDefaults::default().hide_tests
     };
-    let defaults = DisplayDefaults {
+    let request = DiffRequest {
+        base_profile,
+        target_profile,
+        base_format,
+        target_format,
+        repo,
+        base_rev,
+        target_rev,
+        base_ctags,
+        target_ctags,
+        ctags_bin,
+        system_name,
+        base_capture,
+        target_capture,
+        base_coverage,
+        target_coverage,
         hide_tests,
-        materiality_pct: args.min_share,
+        min_share,
     };
+    let model = build_diff_model(&request)?;
 
-    let model = build_diagram_model_from_resolved(
-        &base_resolved.samples,
-        &target_resolved.samples,
-        &base_resolved.index,
-        &target_resolved.index,
-        inputs,
-        defaults,
-        base_coverage.as_ref(),
-        target_coverage.as_ref(),
-    );
-
-    let mut html_path = args.html;
-    let json_path = args.json;
+    let mut html_path = html;
+    let json_path = json;
     if html_path.is_none() && json_path.is_none() {
         html_path = Some(PathBuf::from("boreen-diff.html"));
     }
