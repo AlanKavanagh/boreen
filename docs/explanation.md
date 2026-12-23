@@ -29,6 +29,12 @@ Boreen scores each node and scope separately, so scores are not comparable acros
 
 The graph shows `risk <score>` on a dedicated line of each real node box with two decimals. The details panel shows a `Risk` row such as `3.75 · 3 production changes, 1 test change · coverage modifier 1.25`.
 
+## Reading the report view
+
+View filters never change the diff model or supported topology. Node and edge change-kind filters are report-only controls that hide matching deltas from graph, brief, triage, details, Find, and status counts. Hiding a node kind leaves allowed edges visible and draws their endpoints as context nodes. Every excluded symbol delta is attributed once in the hidden-delta ledger at the first filter stage that removes it, in the order coverage, hidden tests, change kinds, focus, materiality, minimum edge weight, then top-N. At a layer's own partition, drawn non-context delta nodes plus the ledger's hidden node counts equal the layer model node count, and drawn edges plus hidden edge counts equal the layer model edge count. Residual nodes represent ledger-hidden materiality deltas and context nodes represent neither side. Build-time low-support exclusions appear as an informational ledger entry outside the layer total because they never enter the layer model.
+
+Graph boxes use reader-facing labels derived from symbol names. The raw qualified identity stays in the identity card, accessible name, inspector, triage, Find, and JSON. Collisions are disambiguated deterministically from the full layer model, so changing filters does not rename surviving boxes. Residual labels and sub-lines keep folded counts and split node and edge change mixes so the hidden contribution stays visible.
+
 ## Sampling uncertainty
 
 Sample counts are weighted stack counts from a single capture, not repeated runs. The report shows approximate 95% sampling intervals only for count-like symbol-layer node and edge deltas. It combines Wilson per-side score intervals with the Newcombe difference method.

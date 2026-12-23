@@ -113,6 +113,8 @@ function layerState(extra) {
     materialityPct: state.materialityPct,
     topN: state.topN,
     minEdgeWeight: state.minEdgeWeight,
+    nodeKinds: state.nodeKinds,
+    edgeKinds: state.edgeKinds,
     promotedNodes: state.promotedNodes,
     promotedEdges: state.promotedEdges,
     selected: state.selected,
@@ -124,15 +126,35 @@ function currentPartition(extra) {
   return V.partitionLayer(currentLayer(), layerState(extra), modelCtx());
 }
 
-function symbolPartition() {
-  return V.partitionLayer(symbolLayer(), layerState({
+function symbolViewState() {
+  return layerState({
     layer: "symbol",
     focus: "",
     topN: 0,
     minEdgeWeight: 0,
     selected: null,
     selectedEdge: null
-  }), modelCtx());
+  });
+}
+
+function symbolPartition() {
+  return V.partitionLayer(symbolLayer(), symbolViewState(), modelCtx());
+}
+
+function ledgerFor(layerModel, viewState, partition) {
+  return V.hiddenLedger(layerModel, viewState, modelCtx(), {
+    partition: partition,
+    summary: summary,
+    defaults: defaults
+  });
+}
+
+function currentLedger(partition) {
+  return ledgerFor(currentLayer(), layerState(), partition || currentPartition());
+}
+
+function symbolLedger(partition) {
+  return ledgerFor(symbolLayer(), symbolViewState(), partition || symbolPartition());
 }
 
 function hiddenTestCorpus() {
@@ -140,12 +162,82 @@ function hiddenTestCorpus() {
 }
 
 function hiddenTestNote(summary) {
-  if (!summary || !summary.count) return "";
-  let text = summary.count + " hidden test symbol delta" + (summary.count === 1 ? "" : "s");
-  if (Number(summary.largestMaxSharePct) > 0) {
-    text += " (largest " + Number(summary.largestMaxSharePct).toFixed(2) + "% max-side share)";
+  if (!summary) return "";
+  const count = summary.nodeCount !== undefined ? summary.nodeCount : summary.count;
+  if (!count) return "";
+  const largest = summary.largestNodeSharePct !== undefined
+    ? summary.largestNodeSharePct
+    : summary.largestMaxSharePct;
+  let text = count + " hidden test symbol delta" + (count === 1 ? "" : "s");
+  if (Number(largest) > 0) {
+    text += " (largest " + Number(largest).toFixed(2) + "% max-side share)";
   }
   return text;
+}
+
+function showAllChangeKinds() {
+  state.nodeKinds = { added: true, changed: true, removed: true };
+  state.edgeKinds = { added: true, removed: true };
+  syncControls();
+  render();
+}
+
+function applyLedgerReveal(entry) {
+  const reveal = entry && entry.reveal;
+  if (!reveal || reveal.action === "rebuild-low-support") return;
+  if (reveal.action === "toggle-hide-tests") {
+    state.hideTests = false;
+  } else if (reveal.action === "clear-coverage") {
+    state.coverageOnly = false;
+  } else if (reveal.action === "enable-change-kind") {
+    if (reveal.group === "node") state.nodeKinds[reveal.kind] = true;
+    else state.edgeKinds[reveal.kind] = true;
+  } else if (reveal.action === "clear-focus") {
+    state.focus = "";
+    state.selected = null;
+    state.selectedEdge = null;
+    state.lastLayoutKey = null;
+    clearPromotions();
+  } else if (reveal.action === "show-all-deltas") {
+    state.materialOnly = false;
+  } else if (reveal.action === "clear-min-edge") {
+    state.minEdgeWeight = 0;
+  } else if (reveal.action === "raise-top-n") {
+    state.topN = 0;
+  }
+  syncControls();
+  render();
+}
+
+function ledgerRevealButton(entry, className) {
+  if (!entry || !entry.reveal || entry.reveal.action === "rebuild-low-support") return null;
+  const btn = htmlEl("button", entry.reveal.label, className || "link-code");
+  btn.type = "button";
+  btn.title = entry.reveal.description
+    ? entry.reveal.label + " (" + entry.reveal.description + ")"
+    : entry.reveal.label;
+  btn.addEventListener("click", function () { applyLedgerReveal(entry); });
+  return btn;
+}
+
+function appendLedgerItem(list, ledger) {
+  if (!ledger || !ledger.entries || !ledger.entries.length) return;
+  const li = htmlEl("li", null, "hidden-ledger");
+  li.appendChild(htmlEl("strong", "Hidden from view: "));
+  ledger.entries.forEach(function (entry, idx) {
+    if (idx) li.appendChild(document.createTextNode("; "));
+    const text = ledger.entries.length && entry.reason === "low-support"
+      ? V.ledgerEntryText(entry)
+      : V.ledgerEntryText(entry, { omitReveal: true });
+    li.appendChild(document.createTextNode(text));
+    if (entry.reveal && entry.reveal.action !== "rebuild-low-support") {
+      li.appendChild(document.createTextNode(" "));
+      const btn = ledgerRevealButton(entry);
+      if (btn) li.appendChild(btn);
+    }
+  });
+  li.appendChild(document.createTextNode("."));
+  list.appendChild(li);
 }
 
 function edgeKey(edge) {
@@ -158,6 +250,18 @@ function nodeLabel(node) {
 
 function nodeDisplayName(node) {
   return node.qualified_name || node.label || node.id;
+}
+
+function readerLabelsForPartition(part) {
+  const list = (currentLayer().nodes || []).slice();
+  const seen = new Set(list.map(function (n) { return n.id; }));
+  for (const n of ((part && part.nodes) || [])) {
+    if (!seen.has(n.id)) {
+      seen.add(n.id);
+      list.push(n);
+    }
+  }
+  return V.readerLabels(list, state.layer);
 }
 
 function sortByShareMove(nodes) {
@@ -230,7 +334,11 @@ function renderBrief() {
   clear(list);
   if (!applicable.length) {
     note.textContent = "";
-    list.appendChild(htmlEl("li", V.noSignificantChangesText(summary, defaults)));
+    const emptyModel = { layer: "symbol", nodes: [], edges_added: [], edges_removed: [] };
+    const emptyLedger = ledgerFor(emptyModel, symbolViewState(), V.partitionLayer(emptyModel, symbolViewState(), modelCtx()));
+    const lowOnly = emptyLedger.entries.some(function (e) { return e.reason === "low-support"; });
+    list.appendChild(htmlEl("li", lowOnly ? V.noSignificantChangesText({}, defaults) : V.noSignificantChangesText(summary, defaults)));
+    appendLedgerItem(list, emptyLedger);
     appendCoverageBriefLine(list);
     return;
   }
@@ -238,35 +346,18 @@ function renderBrief() {
   const unit = V.weightUnit(model.inputs);
   const part = symbolPartition();
   const info = V.summarizeLayer(part);
+  const briefLedger = symbolLedger(part);
   const realNodes = part.nodes.filter(function (n) { return n.kind !== "residual" && !n.is_context; });
   const nodes = sortByShareMove(realNodes);
   const allSymbolNodes = V.filteredSymbolNodes(symbolLayer(), state);
-  const totalAdded = allSymbolNodes.filter(function (n) { return n.change === "added"; }).length;
-  const totalRemoved = allSymbolNodes.filter(function (n) { return n.change === "removed"; }).length;
-  const totalChanged = allSymbolNodes.filter(function (n) { return n.change !== "added" && n.change !== "removed"; }).length;
-  const hiddenTests = hiddenTestCorpus();
   const materialityOn = state.materialOnly && state.materialityPct > 0;
   const hiddenThing = info.foldedNodes + info.foldedEdges;
-  const noteBits = [];
-  const ignoredNote = V.ignoredLowSupportNote(summary, defaults);
-  if (ignoredNote) {
-    noteBits.push(ignoredNote);
-  }
-  if (state.hideTests && hiddenTests.count > 0) {
-    noteBits.push(hiddenTestNote(hiddenTests) + " (uncheck Hide tests/benches to include)");
-  }
-  if (materialityOn && hiddenThing > 0) {
-    noteBits.push(info.foldedNodes + " node and " + info.foldedEdges + " edge delta(s) hidden below " + state.materialityPct + "%");
-  }
-  noteBits.push("symbol layer");
-  note.textContent = noteBits.join(" · ");
+  note.textContent = "symbol layer";
 
   const topology = htmlEl("li");
   if (nodes.length === 0 && materialityOn && info.foldedNodes > 0) {
     topology.appendChild(document.createTextNode(
-      "Runtime topology: 0 symbol shifts at or above " + state.materialityPct + "% materiality. The threshold hides " +
-      info.foldedNodes + " delta(s) (" +
-      totalAdded + " added, " + totalRemoved + " removed, " + totalChanged + " changed in total). "
+      "Runtime topology: 0 symbol shifts at or above " + state.materialityPct + "% materiality. "
     ));
     const showBtn = htmlEl("button", "Show all deltas", "link-code");
     showBtn.type = "button";
@@ -282,8 +373,7 @@ function renderBrief() {
     if (materialityOn) {
       if (hiddenThing > 0) {
         topology.appendChild(document.createTextNode(
-          " " + info.foldedNodes + " node and " + info.foldedEdges + " edge delta(s) below " +
-          state.materialityPct + "% fold into " + info.residualCount + " residual node(s)."
+          " " + info.residualCount + " residual node(s) hold below-threshold deltas."
         ));
       } else {
         topology.appendChild(document.createTextNode(
@@ -293,6 +383,7 @@ function renderBrief() {
     }
   }
   list.appendChild(topology);
+  appendLedgerItem(list, briefLedger);
 
   const topLine = htmlEl("li");
   let topSource = nodes;
@@ -431,14 +522,10 @@ function renderTriage() {
     if (wb !== wa) return wb - wa;
     return (a.from + "->" + a.to) < (b.from + "->" + b.to) ? -1 : 1;
   });
-  const hiddenBits = [];
-  if (state.hideTests) {
-    const hidden = hiddenTestCorpus();
-    if (hidden.count > 0) hiddenBits.push(hiddenTestNote(hidden));
-  }
-  if (state.materialOnly && state.materialityPct > 0 && info.foldedEdges > 0) {
-    hiddenBits.push(info.foldedEdges + " edge delta(s) folded");
-  }
+  const ledger = symbolLedger(part);
+  const hiddenBits = ledger.entries
+    .filter(function (e) { return e.reason === "hidden-tests" || e.reason === "materiality"; })
+    .map(function (e) { return V.ledgerEntryText(e, { omitReveal: true }); });
   hiddenBits.push("symbol layer");
   note.textContent = hiddenBits.join(" · ") + " · click or press Enter on a row to select it in the graph";
 
@@ -677,26 +764,23 @@ function statusText() {
   if (!applicable.length) return V.noSignificantChangesText(summary, defaults);
   const data = currentPartition();
   const bits = [state.layer + " layer"];
-  const nodeText = data.counts.materialNodeCount + (data.counts.residualCount ? " + " + data.counts.residualCount + " residual" : "") + " of " + data.counts.rawNodes + " node deltas";
+  const nodeText = data.counts.materialNodeCount +
+    (data.counts.contextNodeCount ? " + " + data.counts.contextNodeCount + " context" : "") +
+    (data.counts.residualCount ? " + " + data.counts.residualCount + " residual" : "") +
+    " of " + data.counts.rawNodes + " node deltas";
   bits.push(nodeText);
   bits.push(data.counts.materialEdgeCount + " edges");
   if (state.selected) {
     const selectedNode = data.nodes.find(function (n) { return n.id === state.selected; });
     bits.push("selected " + V.truncate(selectedNode ? (selectedNode.label || nodeDisplayName(selectedNode)) : state.selected, 42));
   }
-  if (state.focus) bits.push("focus " + state.focus);
-  if (state.hideTests) {
-    const hidden = hiddenTestCorpus();
-    if (hidden.count > 0) bits.push(hiddenTestNote(hidden));
+  const ledger = currentLedger(data);
+  const hidden = ledger.entries.filter(function (e) { return !e.informational && e.count > 0; });
+  const hasFocusEntry = hidden.some(function (e) { return e.reason === "focus"; });
+  if (state.focus && !hasFocusEntry) bits.push("focus " + state.focus);
+  if (hidden.length) {
+    bits.push("hidden: " + hidden.map(function (e) { return V.ledgerEntryText(e, { omitReveal: true }); }).join("; "));
   }
-  if (state.materialOnly && state.materialityPct > 0) {
-    bits.push("materiality ≥" + state.materialityPct + "%");
-    if (data.counts.foldedNodes > 0) bits.push(data.counts.foldedNodes + " hidden below threshold");
-  }
-  if (state.topN > 0) bits.push("top " + state.topN);
-  if (state.minEdgeWeight > 0) bits.push("edge weight ≥" + state.minEdgeWeight);
-  if (state.coverageOnly && hasCoverage()) bits.push("uncovered/partial only");
-  if (data.topFiltered) bits.push("top filtered");
   return bits.join(" · ");
 }
 
@@ -726,20 +810,24 @@ function incidentRawEdges(layerModel, nodeId) {
   const nodeMap = new Map((layerModel.nodes || []).map(function (n) { return [n.id, n]; }));
   for (const e of (layerModel.edges_added || [])) {
     if (e.from !== nodeId && e.to !== nodeId) continue;
+    const viewEdge = Object.assign({}, e, { added: true, change: "added" });
     if (state.hideTests) {
       const a = nodeMap.get(e.from), b = nodeMap.get(e.to);
       if ((a && a.is_test) || (b && b.is_test)) continue;
     }
     if (state.coverageOnly && !V.passesCoverageFilter(V.edgeCoverageStatus(e), state.coverageOnly)) continue;
+    if (!V.edgeKindEnabled(viewEdge, state)) continue;
     out.push({ edge: e, added: true });
   }
   for (const e of (layerModel.edges_removed || [])) {
     if (e.from !== nodeId && e.to !== nodeId) continue;
+    const viewEdge = Object.assign({}, e, { added: false, change: "removed" });
     if (state.hideTests) {
       const a = nodeMap.get(e.from), b = nodeMap.get(e.to);
       if ((a && a.is_test) || (b && b.is_test)) continue;
     }
     if (state.coverageOnly && !V.passesCoverageFilter(V.edgeCoverageStatus(e), state.coverageOnly)) continue;
+    if (!V.edgeKindEnabled(viewEdge, state)) continue;
     out.push({ edge: e, added: false });
   }
   return out;
@@ -766,7 +854,12 @@ function renderResidualDetails(el, residual) {
       const btn = htmlEl("button", null, "edge-link");
       btn.type = "button";
       btn.title = "Promote this node delta";
-      btn.appendChild(document.createTextNode(item.label));
+      btn.appendChild(badge(item.change || "changed"));
+      btn.appendChild(document.createTextNode(" " + item.label));
+      if (item.file) {
+        const loc = item.file + (item.line ? ":" + item.line : "");
+        btn.appendChild(htmlEl("span", " · " + loc, "muted"));
+      }
       btn.appendChild(htmlEl("span", " · " + item.sharePct.toFixed(2) + "%", "muted"));
       btn.addEventListener("click", function () { selectActiveNode(item.id); });
       li.appendChild(btn);
@@ -780,10 +873,18 @@ function renderResidualDetails(el, residual) {
     const ul = htmlEl("ul");
     for (const item of residual.suppressedEdges) {
       const li = htmlEl("li");
+      const change = item.change || (item.added ? "added" : "removed");
       const btn = htmlEl("button", null, "edge-link " + (item.added ? "edge-added" : "edge-removed"));
       btn.type = "button";
       btn.title = "Promote this edge delta";
-      btn.appendChild(document.createTextNode((item.added ? "+ " : "− ") + item.from + " → " + item.to));
+      btn.appendChild(badge(change));
+      const fromLabel = item.from_label || item.from;
+      const toLabel = item.to_label || item.to;
+      btn.appendChild(document.createTextNode(" " + fromLabel + " → " + toLabel));
+      if (item.fromSource || item.toSource) {
+        const src = (item.fromSource || "unknown") + " → " + (item.toSource || "unknown");
+        btn.appendChild(htmlEl("span", " · " + src, "muted"));
+      }
       btn.appendChild(htmlEl("span", " · " + item.sharePct.toFixed(2) + "%", "muted"));
       btn.addEventListener("click", function () { selectActiveEdge(item); });
       li.appendChild(btn);
@@ -898,8 +999,9 @@ function renderDetails() {
       symRemoved + " removed, ~" +
       symChanged + " changed · Edges: +" +
       edgeAdded + " / −" + edgeRemoved));
-    const hidden = hiddenTestCorpus();
-    if (state.hideTests && hidden.count > 0) {
+    const testEntry = symbolLedger().entries.find(function (e) { return e.reason === "hidden-tests"; });
+    const hidden = testEntry || hiddenTestCorpus();
+    if (state.hideTests && (hidden.count !== undefined ? hidden.count : hidden.nodeCount) > 0) {
       el.appendChild(htmlEl("p", "Hidden tests: " + hiddenTestNote(hidden) + " (uncheck Hide tests/benches to include).", "muted"));
     }
     if (hasCoverage()) {
@@ -939,7 +1041,8 @@ function renderDetails() {
       });
       el.appendChild(p);
       el.appendChild(htmlEl("p",
-        "Current layer: " + part.counts.materialNodeCount + " delta node(s), " +
+        "Current layer: " + part.counts.materialNodeCount + " delta node(s)" +
+        (part.counts.contextNodeCount ? ", " + part.counts.contextNodeCount + " context node(s)" : "") + ", " +
         part.counts.residualCount + " residual node(s), " +
         part.counts.materialEdgeCount + " edge(s)" +
         (part.topFiltered ? " (top-N filter active)" : "") + "."));
@@ -998,7 +1101,8 @@ function renderDetails() {
   renderMetricRows(el, V.nodeMetricRows(node, layerCtx(), model));
 
   const descendants = (node.descendants || []).filter(function (desc) {
-    return !(state.hideTests && desc.is_test);
+    if (state.hideTests && desc.is_test) return false;
+    return V.nodeKindEnabled(desc, state);
   });
   if (descendants.length) {
     el.appendChild(htmlEl("h3", "Descendant symbol deltas (" + descendants.length + ")"));
@@ -1130,6 +1234,19 @@ function syncControls() {
   }
   if (topN) topN.value = String(state.topN);
   if (minEdge) minEdge.value = String(state.minEdgeWeight);
+  const kindControls = [
+    ["chk-node-added", "nodeKinds", "added"],
+    ["chk-node-changed", "nodeKinds", "changed"],
+    ["chk-node-removed", "nodeKinds", "removed"],
+    ["chk-edge-added", "edgeKinds", "added"],
+    ["chk-edge-removed", "edgeKinds", "removed"]
+  ];
+  for (const item of kindControls) {
+    const input = document.getElementById(item[0]);
+    if (!input) continue;
+    const map = state[item[1]] || {};
+    input.checked = map[item[2]] !== false;
+  }
   const summaryEl = document.getElementById("filters-summary");
   if (summaryEl) {
     const active = state.materialOnly && state.materialityPct > 0;

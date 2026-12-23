@@ -34,48 +34,45 @@ function renderEmptyState(data) {
   const emptyText = document.getElementById("empty-state-text");
   const actions = document.getElementById("empty-state-actions");
   clear(actions);
-  const foldedNodes = data.counts.foldedNodes;
-  const foldedEdges = data.counts.foldedEdges;
-  const hidden = foldedNodes + foldedEdges;
-  const materialityOn = state.materialOnly && state.materialityPct > 0;
+  const ledger = currentLedger(data);
+  const reasons = ledger.entries.filter(function (entry) {
+    return !entry.informational && entry.count > 0;
+  });
   const resetBtn = function () {
     const btn = htmlEl("button", "Reset filters", "empty-action");
     btn.type = "button";
     btn.addEventListener("click", resetFilters);
     actions.appendChild(btn);
   };
-  const hiddenTests = hiddenTestCorpus();
-  if (state.hideTests && hiddenTests.count > 0) {
-    const withoutHiddenTests = currentPartition({ hideTests: false });
-    const testsExplainEmpty = withoutHiddenTests.nodes.length > 0 || withoutHiddenTests.edges.length > 0;
-    if (testsExplainEmpty) {
-      emptyText.textContent = "Tests are hidden: " + hiddenTestNote(hiddenTests) + ".";
-      const showTestsBtn = htmlEl("button", "Show tests", "empty-action");
-      showTestsBtn.type = "button";
-      showTestsBtn.addEventListener("click", function () {
-        state.hideTests = false;
-        syncControls();
-        render();
-      });
-      actions.appendChild(showTestsBtn);
-      resetBtn();
-      return;
+  if (reasons.length) {
+    const text = reasons.map(function (entry) {
+      return V.ledgerEntryText(entry, { omitReveal: true });
+    }).join("; ");
+    emptyText.textContent = "No changes match the current filters: " + text + ".";
+    let hasChangeKind = false;
+    for (const entry of reasons) {
+      if (entry.reason === "change-kind") {
+        hasChangeKind = true;
+        continue;
+      }
+      const btn = ledgerRevealButton(entry, "empty-action");
+      if (btn) actions.appendChild(btn);
+      if (entry.reason === "materiality") {
+        const maxShare = maxSuppressedShare(data);
+        if (maxShare > 0 && maxShare < state.materialityPct) {
+          const threshold = Math.max(0.01, Math.round(maxShare * 100) / 100);
+          const lowerBtn = htmlEl("button", "Lower threshold to " + threshold + "%", "empty-action");
+          lowerBtn.type = "button";
+          lowerBtn.addEventListener("click", function () { lowerThresholdTo(threshold); });
+          actions.appendChild(lowerBtn);
+        }
+      }
     }
-  }
-  if (hidden > 0 && materialityOn) {
-    emptyText.textContent = "The " + state.materialityPct + "% materiality threshold hides " + hidden +
-      " delta(s) (" + foldedNodes + " node, " + foldedEdges + " edge).";
-    const showBtn = htmlEl("button", "Show all deltas", "empty-action");
-    showBtn.type = "button";
-    showBtn.addEventListener("click", showAllDeltas);
-    actions.appendChild(showBtn);
-    const maxShare = maxSuppressedShare(data);
-    if (maxShare > 0 && maxShare < state.materialityPct) {
-      const threshold = Math.max(0.01, Math.round(maxShare * 100) / 100);
-      const lowerBtn = htmlEl("button", "Lower threshold to " + threshold + "%", "empty-action");
-      lowerBtn.type = "button";
-      lowerBtn.addEventListener("click", function () { lowerThresholdTo(threshold); });
-      actions.appendChild(lowerBtn);
+    if (hasChangeKind) {
+      const allKindsBtn = htmlEl("button", "Show all changes", "empty-action");
+      allKindsBtn.type = "button";
+      allKindsBtn.addEventListener("click", showAllChangeKinds);
+      actions.appendChild(allKindsBtn);
     }
     resetBtn();
     return;
@@ -128,7 +125,13 @@ function renderGraph() {
   if (!hasLayers) {
     empty.hidden = false;
     svg.style.display = "none";
-    document.getElementById("empty-state-text").textContent = V.noSignificantChangesText(summary, defaults);
+    const emptyModel = { layer: "symbol", nodes: [], edges_added: [], edges_removed: [] };
+    const emptyState = symbolViewState();
+    const emptyLedger = ledgerFor(emptyModel, emptyState, V.partitionLayer(emptyModel, emptyState, modelCtx()));
+    const low = emptyLedger.entries.find(function (e) { return e.reason === "low-support"; });
+    document.getElementById("empty-state-text").textContent = low
+      ? V.noSignificantChangesText({}, defaults) + " " + V.ledgerEntryText(low)
+      : V.noSignificantChangesText(summary, defaults);
     clear(document.getElementById("empty-state-actions"));
     clear(svg);
     renderedViewRoot = null;
@@ -299,6 +302,7 @@ function renderGraph() {
   drawEdges(data.edges.filter(function (e) { return !e.added; }), false);
 
   const nextLayer = nextApplicableLayer();
+  const primaryLabels = readerLabelsForPartition(data);
   for (const n of data.nodes) {
     const box = layout.boxes[n.id];
     if (!box) continue;
@@ -321,8 +325,8 @@ function renderGraph() {
     };
     if (isResidual) rectAttrs["stroke-dasharray"] = "6 4";
     g.appendChild(svgEl("rect", rectAttrs));
-    const glyph = changeGlyph(n.change);
-    const rawPrimary = isResidual ? nodeLabel(n) : (glyph ? glyph + " " + nodeLabel(n) : nodeLabel(n));
+    const glyph = isResidual ? "" : changeGlyph(n.change);
+    const rawPrimary = V.nodePrimaryText(n, primaryLabels, glyph);
     const covReserve = hasCoverage() && !isResidual ? 48 : 0;
     const t1 = svgEl("text", {
       x: 10, y: 24, "font-size": 11, "font-weight": 650,
