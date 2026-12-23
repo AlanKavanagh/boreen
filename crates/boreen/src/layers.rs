@@ -587,6 +587,46 @@ mod tests {
     }
 
     #[test]
+    fn pprof_rust_scopes_derive_readable_components() {
+        let context = LayerContext::new("boreen", "core");
+        let base64 = derive_symbol_with_context(
+            &tag(
+                "base64_encode",
+                "crates/boreen/src/diagram.rs",
+                Some("boreen::diagram"),
+                Some(79),
+            ),
+            &context,
+        );
+        assert_eq!(base64.component, "diagram");
+        assert_eq!(base64.qualified_name, "boreen::diagram::base64_encode");
+
+        let hashbrown = derive_symbol_with_context(
+            &tag(
+                "is_bucket_full",
+                "mod.rs",
+                Some("<hashbrown::raw::RawTableInner>"),
+                Some(2687),
+            ),
+            &context,
+        );
+        assert_eq!(hashbrown.component, "hashbrown");
+
+        let serde = derive_symbol_with_context(
+            &tag(
+                "deserialize_option",
+                "de.rs",
+                Some(
+                    "<&mut serde_json::de::Deserializer<R> as serde_core::de::Deserializer>",
+                ),
+                Some(1),
+            ),
+            &context,
+        );
+        assert_eq!(serde.component, "serde_json");
+    }
+
+    #[test]
     fn flat_file_uses_root_container() {
         let sym = derive_symbol(&tag("main", "main.py", None, Some(1)));
         assert_eq!(sym.system, "repo");

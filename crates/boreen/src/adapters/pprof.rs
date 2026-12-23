@@ -308,6 +308,110 @@ mod tests {
     }
 
     #[test]
+    fn demangles_rust_pprof_symbol_names() {
+        let strings: Vec<String> = vec![
+            "",
+            "samples",
+            "cpu",
+            "boreen::diagram::base64_encode",
+            "_ZN6boreen7diagram13base64_encode17hb0427b7db437c6ccE",
+            "crates/boreen/src/diagram.rs",
+            "<hashbrown::raw::RawTableInner>::is_bucket_full",
+            "_RNvMsa_NtCsgvbsrvnw3yD_9hashbrown3rawNtB5_13RawTableInner14is_bucket_full",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.16.1/src/raw/mod.rs",
+            "_ZN11miniz_oxide7inflate4core10decompress17h34c3cada1156082cE",
+            "src/inflate/core.rs",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let profile = Profile {
+            sample_type: vec![ValueType { r#type: 1 }, ValueType { r#type: 2 }],
+            sample: vec![Sample {
+                location_id: vec![100],
+                value: vec![1],
+            }],
+            location: vec![Location {
+                id: 100,
+                line: vec![
+                    Line {
+                        function_id: 30,
+                        line: 100,
+                    },
+                    Line {
+                        function_id: 20,
+                        line: 2687,
+                    },
+                    Line {
+                        function_id: 10,
+                        line: 79,
+                    },
+                ],
+            }],
+            function: vec![
+                Function {
+                    id: 10,
+                    name: 3,
+                    system_name: 4,
+                    filename: 5,
+                    start_line: 79,
+                },
+                Function {
+                    id: 20,
+                    name: 6,
+                    system_name: 7,
+                    filename: 8,
+                    start_line: 2687,
+                },
+                Function {
+                    id: 30,
+                    name: 0,
+                    system_name: 9,
+                    filename: 10,
+                    start_line: 100,
+                },
+            ],
+            string_table: strings,
+        };
+        let input = AdapterInput {
+            bytes: gzip(&profile.encode_to_vec()),
+            path: std::path::PathBuf::from("x.pprof"),
+        };
+        let capture = parse_capture(&input, Some("pprof"), Side::Base).unwrap();
+        assert_eq!(capture.samples.len(), 1);
+        let frames = &capture.samples[0].frames;
+        assert_eq!(frames.len(), 3);
+
+        assert_eq!(frames[0].name, "base64_encode");
+        assert_eq!(
+            frames[0].qualified_name.as_deref(),
+            Some("boreen::diagram::base64_encode")
+        );
+        assert_eq!(frames[0].scope.as_deref(), Some("boreen::diagram"));
+        assert_eq!(frames[0].file.as_deref(), Some("crates/boreen/src/diagram.rs"));
+        assert_eq!(frames[0].line, Some(79));
+
+        assert_eq!(frames[1].name, "is_bucket_full");
+        assert_eq!(
+            frames[1].qualified_name.as_deref(),
+            Some("<hashbrown::raw::RawTableInner>::is_bucket_full")
+        );
+        assert_eq!(
+            frames[1].scope.as_deref(),
+            Some("<hashbrown::raw::RawTableInner>")
+        );
+        assert_eq!(frames[1].line, Some(2687));
+
+        assert_eq!(frames[2].name, "decompress");
+        assert_eq!(
+            frames[2].qualified_name.as_deref(),
+            Some("miniz_oxide::inflate::core::decompress")
+        );
+        assert_eq!(frames[2].scope.as_deref(), Some("miniz_oxide::inflate::core"));
+        assert_eq!(frames[2].line, Some(100));
+    }
+
+    #[test]
     fn rejects_corrupt_gzip_protobuf_and_oversized_input() {
         let bad_gzip = parse_capture(
             &AdapterInput {
