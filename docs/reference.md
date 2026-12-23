@@ -160,7 +160,7 @@ The report excludes hidden tests from brief counts, coverage brief counts, triag
 
 ## Report reference
 
-The report is one self-contained offline HTML file with inline CSS, JavaScript, and data. It has no external assets.
+The report is one self-contained offline HTML file with inline CSS, JavaScript, and data. It has no external assets. The header shows the embedded Boreen logo and a link to the GitHub repository.
 
 ### Layout
 
