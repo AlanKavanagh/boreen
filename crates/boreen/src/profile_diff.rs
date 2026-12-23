@@ -1,6 +1,7 @@
 use crate::coverage_input::CoverageReport;
 use crate::layers::{C4Symbol, Layer, SymbolIndex};
 use crate::profile_input::{ResolvedSample, StackSample};
+use crate::stdlib::collapse_stdlib_samples;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -147,6 +148,38 @@ pub struct DiagramSummary {
     pub applicable_layers: Vec<Layer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<CoverageSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdlib: Option<StdlibSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StdlibMember {
+    pub qualified_name: String,
+    pub file: String,
+    #[serde(default)]
+    pub line: Option<u32>,
+    pub weight_base: u64,
+    pub weight_target: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StdlibNodeInfo {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<StdlibMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StdlibSummary {
+    pub base_members: usize,
+    pub target_members: usize,
+    pub base_libraries: usize,
+    pub target_libraries: usize,
+    pub base_collapsed_symbols: usize,
+    pub target_collapsed_symbols: usize,
+    pub base_collapsed_edges: usize,
+    pub target_collapsed_edges: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,8 +239,10 @@ pub struct NodeDelta {
     pub coverage_base: Option<NodeCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage_target: Option<NodeCoverage>,
-    #[serde(default)]
-    pub risk: NodeRisk,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<NodeRisk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdlib: Option<StdlibNodeInfo>,
     pub descendants: Vec<SymbolDeltaSummary>,
 }
 
@@ -473,6 +508,7 @@ struct LayerNodePresence {
     rep_symbol: String,
     weight: u64,
     all_test: bool,
+    all_stdlib: bool,
 }
 
 fn layer_node_presence(
@@ -494,6 +530,7 @@ fn layer_node_presence(
                     rep_symbol: symbol_id.clone(),
                     weight: 0,
                     all_test: true,
+                    all_stdlib: true,
                 }),
         };
         if symbol_id < &entry.rep_symbol {
@@ -501,8 +538,24 @@ fn layer_node_presence(
         }
         entry.weight = entry.weight.saturating_add(*weight);
         entry.all_test &= sym.is_test;
+        entry.all_stdlib &= sym.stdlib.is_some();
     }
     out
+}
+
+fn structural_layer_ids(
+    base: &BTreeMap<String, LayerNodePresence>,
+    target: &BTreeMap<String, LayerNodePresence>,
+) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for id in base.keys().chain(target.keys()) {
+        let base_std = base.get(id).map(|p| p.all_stdlib).unwrap_or(true);
+        let target_std = target.get(id).map(|p| p.all_stdlib).unwrap_or(true);
+        if base_std && target_std {
+            ids.insert(id.clone());
+        }
+    }
+    ids
 }
 
 fn layer_edges(
@@ -802,6 +855,97 @@ fn build_side_coverage(
     })
 }
 
+struct RawStdlibStats {
+    base_members: usize,
+    target_members: usize,
+    base_libraries: usize,
+    target_libraries: usize,
+    members: BTreeMap<String, Vec<StdlibMember>>,
+}
+
+fn collect_raw_stdlib_stats(
+    base_graph: &ProfileGraph,
+    base_index: &SymbolIndex,
+    target_graph: &ProfileGraph,
+    target_index: &SymbolIndex,
+) -> RawStdlibStats {
+    let mut entries: BTreeMap<(String, String, String, Option<u32>), (u64, u64)> = BTreeMap::new();
+    let mut base_libraries = BTreeSet::new();
+    let mut target_libraries = BTreeSet::new();
+    let mut base_members = 0usize;
+    let mut target_members = 0usize;
+
+    for (id, weight) in &base_graph.nodes {
+        let Some(sym) = base_index.get(id) else {
+            continue;
+        };
+        let Some(library) = sym.stdlib else {
+            continue;
+        };
+        base_members += 1;
+        base_libraries.insert(library.key);
+        let key = (
+            library.key.to_string(),
+            sym.qualified_name.clone(),
+            sym.file.clone(),
+            sym.line,
+        );
+        let entry = entries.entry(key).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(*weight);
+    }
+    for (id, weight) in &target_graph.nodes {
+        let Some(sym) = target_index.get(id) else {
+            continue;
+        };
+        let Some(library) = sym.stdlib else {
+            continue;
+        };
+        target_members += 1;
+        target_libraries.insert(library.key);
+        let key = (
+            library.key.to_string(),
+            sym.qualified_name.clone(),
+            sym.file.clone(),
+            sym.line,
+        );
+        let entry = entries.entry(key).or_insert((0, 0));
+        entry.1 = entry.1.saturating_add(*weight);
+    }
+
+    let mut members: BTreeMap<String, Vec<StdlibMember>> = BTreeMap::new();
+    for ((key, qualified_name, file, line), (weight_base, weight_target)) in entries {
+        if weight_base == 0 && weight_target == 0 {
+            continue;
+        }
+        members.entry(key).or_default().push(StdlibMember {
+            qualified_name,
+            file,
+            line,
+            weight_base,
+            weight_target,
+        });
+    }
+    for list in members.values_mut() {
+        list.sort_by(|a, b| {
+            let max_a = a.weight_base.max(a.weight_target);
+            let max_b = b.weight_base.max(b.weight_target);
+            max_b
+                .cmp(&max_a)
+                .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+                .then_with(|| a.file.cmp(&b.file))
+                .then_with(|| a.line.cmp(&b.line))
+        });
+    }
+
+    RawStdlibStats {
+        base_members,
+        target_members,
+        base_libraries: base_libraries.len(),
+        target_libraries: target_libraries.len(),
+        members,
+    }
+}
+
 fn derive_edge_coverage(
     from: &str,
     to: &str,
@@ -904,20 +1048,48 @@ pub fn build_diagram_model_from_resolved(
     base_coverage: Option<&CoverageReport>,
     target_coverage: Option<&CoverageReport>,
 ) -> DiagramModel {
-    let base_graph = build_profile_graph_resolved(base_samples);
-    let target_graph = build_profile_graph_resolved(target_samples);
+    let base_raw_graph = build_profile_graph_resolved(base_samples);
+    let target_raw_graph = build_profile_graph_resolved(target_samples);
+
+    let base_collapsed = collapse_stdlib_samples(base_samples, base_index);
+    let target_collapsed = collapse_stdlib_samples(target_samples, target_index);
+    let has_stdlib = base_collapsed.is_some() || target_collapsed.is_some();
+    let base_work_samples: &[ResolvedSample] = base_collapsed
+        .as_ref()
+        .map(|collapsed| collapsed.samples.as_slice())
+        .unwrap_or(base_samples);
+    let target_work_samples: &[ResolvedSample] = target_collapsed
+        .as_ref()
+        .map(|collapsed| collapsed.samples.as_slice())
+        .unwrap_or(target_samples);
+    let base_work_index: &SymbolIndex = base_collapsed
+        .as_ref()
+        .map(|collapsed| &collapsed.index)
+        .unwrap_or(base_index);
+    let target_work_index: &SymbolIndex = target_collapsed
+        .as_ref()
+        .map(|collapsed| &collapsed.index)
+        .unwrap_or(target_index);
+
+    let base_graph = build_profile_graph_resolved(base_work_samples);
+    let target_graph = build_profile_graph_resolved(target_work_samples);
     let base_supported = supported_graph(&base_graph, defaults.materiality_pct);
     let target_supported = supported_graph(&target_graph, defaults.materiality_pct);
     let full_topology = classify_topology(&base_graph, &target_graph);
     let supported_topology = classify_topology(&base_supported, &target_supported);
     let ignored = ignored_deltas(&full_topology, &supported_topology);
-    let base_cov = build_side_coverage(base_coverage, base_index);
-    let target_cov = build_side_coverage(target_coverage, target_index);
+    let base_cov = build_side_coverage(base_coverage, base_work_index);
+    let target_cov = build_side_coverage(target_coverage, target_work_index);
+    let stdlib_stats = has_stdlib.then(|| {
+        collect_raw_stdlib_stats(&base_raw_graph, base_index, &target_raw_graph, target_index)
+    });
 
     // ---- Symbol-level node/edge diff ----
     let mut symbol_deltas: Vec<SymbolDeltaSummary> = Vec::new();
     for (id, change) in &supported_topology.symbol_changes {
-        let sym = target_index.get(id).or_else(|| base_index.get(id));
+        let sym = target_work_index
+            .get(id)
+            .or_else(|| base_work_index.get(id));
         let Some(sym) = sym else {
             continue;
         };
@@ -937,18 +1109,27 @@ pub fn build_diagram_model_from_resolved(
     let mut applicable_layers: Vec<Layer> = Vec::new();
 
     for layer in Layer::ALL {
-        let base_layer_nodes = layer_node_presence(&base_supported, base_index, layer);
-        let target_layer_nodes = layer_node_presence(&target_supported, target_index, layer);
-        let base_layer_edges = layer_edges(&base_supported, base_index, layer);
-        let target_layer_edges = layer_edges(&target_supported, target_index, layer);
+        let base_layer_nodes = layer_node_presence(&base_supported, base_work_index, layer);
+        let target_layer_nodes = layer_node_presence(&target_supported, target_work_index, layer);
+        let base_layer_edges = layer_edges(&base_supported, base_work_index, layer);
+        let target_layer_edges = layer_edges(&target_supported, target_work_index, layer);
+        let structural_ids = structural_layer_ids(&base_layer_nodes, &target_layer_nodes);
+        let suppress_structural_edge_coverage =
+            matches!(layer, Layer::Symbol | Layer::Component | Layer::Container);
 
         let mut edges_added: Vec<EdgeDelta> = Vec::new();
         for (pair, weight) in &target_layer_edges {
             if !base_layer_edges.contains_key(pair) {
-                let coverage = target_cov.as_ref().map(|cov| {
-                    let layer_cov = cov.layers.get(&layer).expect("coverage layer exists");
-                    derive_edge_coverage(&pair.0, &pair.1, layer_cov)
-                });
+                let structural_edge = suppress_structural_edge_coverage
+                    && (structural_ids.contains(&pair.0) || structural_ids.contains(&pair.1));
+                let coverage = if structural_edge {
+                    None
+                } else {
+                    target_cov.as_ref().map(|cov| {
+                        let layer_cov = cov.layers.get(&layer).expect("coverage layer exists");
+                        derive_edge_coverage(&pair.0, &pair.1, layer_cov)
+                    })
+                };
                 edges_added.push(EdgeDelta {
                     from: pair.0.clone(),
                     to: pair.1.clone(),
@@ -962,10 +1143,16 @@ pub fn build_diagram_model_from_resolved(
         let mut edges_removed: Vec<EdgeDelta> = Vec::new();
         for (pair, weight) in &base_layer_edges {
             if !target_layer_edges.contains_key(pair) {
-                let coverage = base_cov.as_ref().map(|cov| {
-                    let layer_cov = cov.layers.get(&layer).expect("coverage layer exists");
-                    derive_edge_coverage(&pair.0, &pair.1, layer_cov)
-                });
+                let structural_edge = suppress_structural_edge_coverage
+                    && (structural_ids.contains(&pair.0) || structural_ids.contains(&pair.1));
+                let coverage = if structural_edge {
+                    None
+                } else {
+                    base_cov.as_ref().map(|cov| {
+                        let layer_cov = cov.layers.get(&layer).expect("coverage layer exists");
+                        derive_edge_coverage(&pair.0, &pair.1, layer_cov)
+                    })
+                };
                 edges_removed.push(EdgeDelta {
                     from: pair.0.clone(),
                     to: pair.1.clone(),
@@ -981,12 +1168,15 @@ pub fn build_diagram_model_from_resolved(
         let mut descendants_by_node: BTreeMap<String, Vec<SymbolDeltaSummary>> = BTreeMap::new();
         if layer != Layer::Symbol {
             for delta in &symbol_deltas {
-                let Some(sym) = target_index
+                let Some(sym) = target_work_index
                     .get(&delta.id)
-                    .or_else(|| base_index.get(&delta.id))
+                    .or_else(|| base_work_index.get(&delta.id))
                 else {
                     continue;
                 };
+                if sym.stdlib.is_some() {
+                    continue;
+                }
                 let node_id = sym.layer_id_borrowed(layer);
                 match descendants_by_node.get_mut(node_id.as_ref()) {
                     Some(list) => list.push(delta.clone()),
@@ -1039,21 +1229,24 @@ pub fn build_diagram_model_from_resolved(
                 continue;
             };
 
+            let structural = structural_ids.contains(&id);
             let rep_symbol_id = if target_present {
                 &target_layer_nodes[&id].rep_symbol
             } else {
                 &base_layer_nodes[&id].rep_symbol
             };
-            let sym = target_index
+            let sym = target_work_index
                 .get(rep_symbol_id)
-                .or_else(|| base_index.get(rep_symbol_id));
+                .or_else(|| base_work_index.get(rep_symbol_id));
             let Some(sym) = sym else {
                 continue;
             };
 
             let weight_base = base_layer_nodes.get(&id).map(|v| v.weight).unwrap_or(0);
             let weight_target = target_layer_nodes.get(&id).map(|v| v.weight).unwrap_or(0);
-            let is_test = if base_present && target_present {
+            let is_test = if structural {
+                false
+            } else if base_present && target_present {
                 base_layer_nodes[&id].all_test && target_layer_nodes[&id].all_test
             } else if target_present {
                 target_layer_nodes[&id].all_test
@@ -1073,39 +1266,68 @@ pub fn build_diagram_model_from_resolved(
                 _ => None,
             };
 
-            let coverage_base = if base_present {
+            let coverage_base = if structural || !base_present {
+                None
+            } else {
                 base_cov
                     .as_ref()
                     .and_then(|cov| cov.layers.get(&layer).and_then(|m| m.get(&id).cloned()))
-            } else {
-                None
             };
-            let coverage_target = if target_present {
+            let coverage_target = if structural || !target_present {
+                None
+            } else {
                 target_cov
                     .as_ref()
                     .and_then(|cov| cov.layers.get(&layer).and_then(|m| m.get(&id).cloned()))
+            };
+
+            let risk = if structural {
+                None
+            } else {
+                let applicable_status = if change == Change::Removed {
+                    coverage_base.as_ref()
+                } else {
+                    coverage_target.as_ref().or(coverage_base.as_ref())
+                }
+                .map(|cov| cov.status);
+                let modifier = coverage_modifier(applicable_status);
+                let (production_changes, test_changes) = if layer == Layer::Symbol {
+                    if is_test {
+                        (0, 1)
+                    } else {
+                        (1, 0)
+                    }
+                } else {
+                    let test_changes = descendants.iter().filter(|d| d.is_test).count();
+                    (descendants.len() - test_changes, test_changes)
+                };
+                Some(compute_node_risk(
+                    production_changes,
+                    test_changes,
+                    modifier,
+                ))
+            };
+
+            let stdlib = if structural {
+                sym.stdlib.map(|library| {
+                    let members = if layer == Layer::Symbol {
+                        stdlib_stats
+                            .as_ref()
+                            .and_then(|stats| stats.members.get(library.key))
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    StdlibNodeInfo {
+                        key: library.key.to_string(),
+                        label: library.label.to_string(),
+                        members,
+                    }
+                })
             } else {
                 None
             };
-
-            let applicable_status = if change == Change::Removed {
-                coverage_base.as_ref()
-            } else {
-                coverage_target.as_ref().or(coverage_base.as_ref())
-            }
-            .map(|cov| cov.status);
-            let modifier = coverage_modifier(applicable_status);
-            let (production_changes, test_changes) = if layer == Layer::Symbol {
-                if is_test {
-                    (0, 1)
-                } else {
-                    (1, 0)
-                }
-            } else {
-                let test_changes = descendants.iter().filter(|d| d.is_test).count();
-                (descendants.len() - test_changes, test_changes)
-            };
-            let risk = compute_node_risk(production_changes, test_changes, modifier);
 
             nodes.push(NodeDelta {
                 id: id.clone(),
@@ -1125,6 +1347,7 @@ pub fn build_diagram_model_from_resolved(
                 coverage_base,
                 coverage_target,
                 risk,
+                stdlib,
                 descendants: if layer == Layer::Symbol {
                     Vec::new()
                 } else {
@@ -1157,21 +1380,31 @@ pub fn build_diagram_model_from_resolved(
         );
     }
 
+    let stdlib_summary = stdlib_stats.as_ref().map(|stats| StdlibSummary {
+        base_members: stats.base_members,
+        target_members: stats.target_members,
+        base_libraries: stats.base_libraries,
+        target_libraries: stats.target_libraries,
+        base_collapsed_symbols: base_graph.nodes.len(),
+        target_collapsed_symbols: target_graph.nodes.len(),
+        base_collapsed_edges: base_graph.edges.len(),
+        target_collapsed_edges: target_graph.edges.len(),
+    });
     let summary = DiagramSummary {
         base_stacks: base_samples.len(),
         target_stacks: target_samples.len(),
-        base_samples: base_graph.total_samples,
-        target_samples: target_graph.total_samples,
-        base_frames: base_graph.frames_total,
-        target_frames: target_graph.frames_total,
-        base_resolved_frames: base_graph.frames_resolved,
-        target_resolved_frames: target_graph.frames_resolved,
+        base_samples: base_raw_graph.total_samples,
+        target_samples: target_raw_graph.total_samples,
+        base_frames: base_raw_graph.frames_total,
+        target_frames: target_raw_graph.frames_total,
+        base_resolved_frames: base_raw_graph.frames_resolved,
+        target_resolved_frames: target_raw_graph.frames_resolved,
         base_ctags_symbols: base_index.len(),
         target_ctags_symbols: target_index.len(),
-        base_symbols: base_graph.nodes.len(),
-        target_symbols: target_graph.nodes.len(),
-        base_edges: base_graph.edges.len(),
-        target_edges: target_graph.edges.len(),
+        base_symbols: base_raw_graph.nodes.len(),
+        target_symbols: target_raw_graph.nodes.len(),
+        base_edges: base_raw_graph.edges.len(),
+        target_edges: target_raw_graph.edges.len(),
         symbol_nodes_added: symbol_deltas
             .iter()
             .filter(|s| s.change == Change::Added)
@@ -1196,6 +1429,7 @@ pub fn build_diagram_model_from_resolved(
         } else {
             None
         },
+        stdlib: stdlib_summary,
     };
 
     DiagramModel {
@@ -1932,7 +2166,7 @@ end_of_record
         assert!(!json.contains("coverage_target"), "{json}");
         for layer_model in m.layers.values() {
             for node in &layer_model.nodes {
-                assert_eq!(node.risk.modifier, 1.0);
+                assert_eq!(node.risk.as_ref().unwrap().modifier, 1.0);
             }
         }
     }
@@ -2008,25 +2242,25 @@ end_of_record
             .unwrap();
         assert_eq!(
             node.risk,
-            NodeRisk {
+            Some(NodeRisk {
                 score: 1.25,
                 production_changes: 1,
                 test_changes: 1,
                 modifier: 1.25,
-            }
+            })
         );
 
         let symbol = &m.layers[&Layer::Symbol];
         let production = symbol.nodes.iter().find(|n| !n.is_test).unwrap();
-        assert_eq!(production.risk.production_changes, 1);
-        assert_eq!(production.risk.test_changes, 0);
-        assert_eq!(production.risk.modifier, 1.0);
-        assert_eq!(production.risk.score, 1.0);
+        assert_eq!(production.risk.as_ref().unwrap().production_changes, 1);
+        assert_eq!(production.risk.as_ref().unwrap().test_changes, 0);
+        assert_eq!(production.risk.as_ref().unwrap().modifier, 1.0);
+        assert_eq!(production.risk.as_ref().unwrap().score, 1.0);
         let test_node = symbol.nodes.iter().find(|n| n.is_test).unwrap();
-        assert_eq!(test_node.risk.production_changes, 0);
-        assert_eq!(test_node.risk.test_changes, 1);
-        assert_eq!(test_node.risk.modifier, 1.5);
-        assert_eq!(test_node.risk.score, 0.0);
+        assert_eq!(test_node.risk.as_ref().unwrap().production_changes, 0);
+        assert_eq!(test_node.risk.as_ref().unwrap().test_changes, 1);
+        assert_eq!(test_node.risk.as_ref().unwrap().modifier, 1.5);
+        assert_eq!(test_node.risk.as_ref().unwrap().score, 0.0);
 
         let json = serde_json::to_value(&m).unwrap();
         let component_json = json["layers"]["component"]["nodes"]
@@ -2075,8 +2309,8 @@ end_of_record
         let base_only = changed_node_model(Some(base_cov), None);
         let node = changed_create_order(&base_only);
         assert_eq!(node.change, Change::Changed);
-        assert_eq!(node.risk.modifier, 1.25);
-        assert_eq!(node.risk.score, 1.25);
+        assert_eq!(node.risk.as_ref().unwrap().modifier, 1.25);
+        assert_eq!(node.risk.as_ref().unwrap().score, 1.25);
 
         let target_unknown = changed_node_model(
             Some(base_cov),
@@ -2093,8 +2327,8 @@ end_of_record
             node.coverage_target.as_ref().unwrap().status,
             CoverageStatus::Unknown
         );
-        assert_eq!(node.risk.modifier, 1.0);
-        assert_eq!(node.risk.score, 1.0);
+        assert_eq!(node.risk.as_ref().unwrap().modifier, 1.0);
+        assert_eq!(node.risk.as_ref().unwrap().score, 1.0);
     }
 
     #[test]
@@ -2124,12 +2358,294 @@ end_of_record
             .find(|n| n.id == "repo:core:orders::create_order")
             .unwrap();
         assert_eq!(node.change, Change::Removed);
-        assert_eq!(node.risk.modifier, 1.5);
-        assert_eq!(node.risk.score, 1.5);
+        assert_eq!(node.risk.as_ref().unwrap().modifier, 1.5);
+        assert_eq!(node.risk.as_ref().unwrap().score, 1.5);
+    }
+
+    fn rust_index() -> SymbolIndex {
+        SymbolIndex::from_tags(&[
+            tag_line("app_entry", "src/app.rs", None, 1),
+            tag_line("app_callback", "src/app.rs", None, 20),
+            tag_line("confirm", "src/app.rs", None, 40),
+            tag_line("read", "library/std/src/fs.rs", Some("std::fs"), 1),
+            tag_line("write", "library/std/src/fs.rs", Some("std::fs"), 50),
+            tag_line("fmt_write", "library/core/src/fmt.rs", Some("core::fmt"), 1),
+        ])
+    }
+
+    fn rust_model(base: &[StackSample], target: &[StackSample]) -> DiagramModel {
+        let idx = rust_index();
+        build_diagram_model(base, target, &idx, &idx, labels())
     }
 
     #[test]
-    fn legacy_node_without_risk_deserializes_default_risk() {
+    fn stdlib_internal_churn_collapses_and_raw_summary_stays_observed() {
+        let m = rust_model(
+            &[stack(&["app_entry", "std::fs::read"], 100)],
+            &[stack(&["app_entry", "std::fs::write"], 100)],
+        );
+        assert!(m.applicable_layers.is_empty());
+        assert_eq!(m.summary.symbol_nodes_added, 0);
+        assert_eq!(m.summary.symbol_nodes_removed, 0);
+        assert_eq!(m.summary.symbol_nodes_changed, 0);
+        assert_eq!(m.summary.symbol_edges_added, 0);
+        assert_eq!(m.summary.symbol_edges_removed, 0);
+        assert_eq!(m.summary.base_symbols, 2);
+        assert_eq!(m.summary.target_symbols, 2);
+        assert_eq!(m.summary.base_edges, 1);
+        assert_eq!(m.summary.target_edges, 1);
+        assert_eq!(m.summary.base_frames, 2);
+        assert_eq!(m.summary.target_frames, 2);
+        assert_eq!(m.summary.base_resolved_frames, 2);
+        assert_eq!(m.summary.target_resolved_frames, 2);
+        assert_eq!(m.summary.base_ctags_symbols, 6);
+        assert_eq!(m.summary.target_ctags_symbols, 6);
+
+        let stdlib = m.summary.stdlib.as_ref().expect("raw stdlib summary");
+        assert_eq!(stdlib.base_members, 1);
+        assert_eq!(stdlib.target_members, 1);
+        assert_eq!(stdlib.base_libraries, 1);
+        assert_eq!(stdlib.target_libraries, 1);
+        assert_eq!(stdlib.base_collapsed_symbols, 2);
+        assert_eq!(stdlib.target_collapsed_symbols, 2);
+        assert_eq!(stdlib.base_collapsed_edges, 1);
+        assert_eq!(stdlib.target_collapsed_edges, 1);
+    }
+
+    #[test]
+    fn stdlib_callback_keeps_app_std_app_path() {
+        let m = rust_model(
+            &[stack(&["app_entry", "app_callback"], 10)],
+            &[stack(&["app_entry", "std::fs::read", "app_callback"], 10)],
+        );
+        let symbol = &m.layers[&Layer::Symbol];
+        let synth = "repo:stdlib:rust_std::rust_std";
+        let added: Vec<_> = symbol
+            .edges_added
+            .iter()
+            .map(|e| (e.from.as_str(), e.to.as_str()))
+            .collect();
+        assert!(added.contains(&("repo:core:app::app_entry", synth)));
+        assert!(added.contains(&(synth, "repo:core:app::app_callback")));
+        assert!(
+            symbol
+                .edges_removed
+                .iter()
+                .any(|e| e.from == "repo:core:app::app_entry"
+                    && e.to == "repo:core:app::app_callback")
+        );
+    }
+
+    #[test]
+    fn stdlib_family_weight_counts_samples_and_members_carry_weights() {
+        let m = rust_model(
+            &[],
+            &[
+                stack(&["std::fs::read", "std::fs::write"], 5),
+                stack(&["std::fs::read"], 3),
+            ],
+        );
+        let synth = "repo:stdlib:rust_std::rust_std";
+        let node = m.layers[&Layer::Symbol]
+            .nodes
+            .iter()
+            .find(|n| n.id == synth)
+            .expect("synthetic stdlib node");
+        assert_eq!(node.change, Change::Added);
+        assert_eq!(
+            node.weight_target, 8,
+            "family weight is per sample, not per member"
+        );
+        assert_eq!(node.qualified_name.as_deref(), Some("rust_std"));
+        assert_eq!(node.label, "rust_std");
+        assert_eq!(node.kind.as_deref(), Some("stdlib"));
+        assert_eq!(node.file.as_deref(), Some("stdlib/rust_std"));
+        assert_eq!(node.line, None);
+        assert!(!node.is_test);
+
+        let info = node.stdlib.as_ref().expect("stdlib node info");
+        assert_eq!(info.key, "rust_std");
+        assert_eq!(info.label, "Rust std");
+        assert_eq!(info.members.len(), 2);
+        assert_eq!(info.members[0].qualified_name, "std::fs::read");
+        assert_eq!(info.members[0].file, "library/std/src/fs.rs");
+        assert_eq!(info.members[0].line, Some(1));
+        assert_eq!(info.members[0].weight_base, 0);
+        assert_eq!(info.members[0].weight_target, 8);
+        assert_eq!(info.members[1].qualified_name, "std::fs::write");
+        assert_eq!(info.members[1].weight_base, 0);
+        assert_eq!(info.members[1].weight_target, 5);
+        assert!(m.layers[&Layer::Symbol].edges_added.is_empty());
+
+        let stdlib = m.summary.stdlib.as_ref().unwrap();
+        assert_eq!(stdlib.target_members, 2);
+        assert_eq!(stdlib.target_libraries, 1);
+        assert_eq!(stdlib.target_collapsed_symbols, 1);
+        assert_eq!(stdlib.target_collapsed_edges, 0);
+
+        let component = m.layers[&Layer::Component]
+            .nodes
+            .iter()
+            .find(|n| n.id == "repo:stdlib:rust_std")
+            .expect("stdlib component node");
+        let component_info = component.stdlib.as_ref().expect("component stdlib info");
+        assert_eq!(component_info.key, "rust_std");
+        assert_eq!(component_info.label, "Rust std");
+        assert!(component_info.members.is_empty());
+
+        let container = m.layers[&Layer::Container]
+            .nodes
+            .iter()
+            .find(|n| n.id == "repo:stdlib")
+            .expect("stdlib container node");
+        let container_info = container.stdlib.as_ref().expect("container stdlib info");
+        assert_eq!(container_info.label, "Rust std");
+        assert!(container_info.members.is_empty());
+    }
+
+    #[test]
+    fn min_share_uses_collapsed_stdlib_weights() {
+        let idx = rust_index();
+        let m = build_diagram_model_with_defaults(
+            &[stack(&["app_entry"], 100)],
+            &[
+                stack(&["app_entry"], 90),
+                stack(&["std::fs::read"], 5),
+                stack(&["std::fs::write"], 5),
+            ],
+            &idx,
+            &idx,
+            labels(),
+            DisplayDefaults {
+                hide_tests: true,
+                materiality_pct: 6.0,
+            },
+        );
+        let synth = "repo:stdlib:rust_std::rust_std";
+        let node = m.layers[&Layer::Symbol]
+            .nodes
+            .iter()
+            .find(|n| n.id == synth)
+            .expect("collapsed family passes 6% support");
+        assert_eq!(node.change, Change::Added);
+        assert_eq!(node.weight_target, 10);
+    }
+
+    #[test]
+    fn stdlib_nodes_are_structural_without_risk_or_coverage() {
+        let idx = rust_index();
+        let target_cov = "\
+SF:src/app.rs
+DA:2,1
+end_of_record
+";
+        let m = build_with_coverage(
+            &[stack(&["app_entry"], 100)],
+            &[
+                stack(&["app_entry"], 90),
+                stack(&["confirm"], 10),
+                stack(&["app_entry", "std::fs::read"], 10),
+            ],
+            &idx,
+            None,
+            Some(target_cov),
+        );
+
+        let synth = "repo:stdlib:rust_std::rust_std";
+        let symbol = m.layers[&Layer::Symbol]
+            .nodes
+            .iter()
+            .find(|n| n.id == synth)
+            .expect("stdlib symbol node");
+        assert_eq!(symbol.change, Change::Added);
+        assert_eq!(symbol.risk, None);
+        assert!(symbol.coverage_base.is_none());
+        assert!(symbol.coverage_target.is_none());
+        assert!(!symbol.is_test);
+        assert_eq!(
+            symbol.stdlib.as_ref().unwrap().members.len(),
+            1,
+            "raw member list attached to symbol node"
+        );
+
+        let component = m.layers[&Layer::Component]
+            .nodes
+            .iter()
+            .find(|n| n.id == "repo:stdlib:rust_std")
+            .expect("stdlib component node");
+        assert_eq!(component.risk, None);
+        assert!(component.coverage_target.is_none());
+        assert!(component.descendants.is_empty());
+        assert!(component.stdlib.is_some());
+
+        let container = m.layers[&Layer::Container]
+            .nodes
+            .iter()
+            .find(|n| n.id == "repo:stdlib")
+            .expect("stdlib container node");
+        assert_eq!(container.risk, None);
+        assert!(container.coverage_target.is_none());
+        assert!(container.descendants.is_empty());
+        assert!(container.stdlib.is_some());
+
+        let system = m.layers[&Layer::System]
+            .nodes
+            .iter()
+            .find(|n| n.id == "repo")
+            .expect("mixed system node");
+        assert!(
+            system.stdlib.is_none(),
+            "mixed system node stays non-structural"
+        );
+        assert_eq!(system.descendants.len(), 2);
+        assert!(system.descendants.iter().all(|d| d.id != synth));
+        assert_eq!(system.descendants[0].id, "repo:core:app::app_entry");
+        assert_eq!(system.descendants[1].id, "repo:core:app::confirm");
+        assert_eq!(
+            system.risk.as_ref().unwrap().production_changes,
+            2,
+            "risk counts project-only descendants"
+        );
+        assert!(system.coverage_target.is_some());
+
+        let symbol_edge = m.layers[&Layer::Symbol]
+            .edges_added
+            .iter()
+            .find(|e| e.from == "repo:core:app::app_entry" && e.to == synth)
+            .expect("edge into stdlib");
+        assert!(symbol_edge.coverage.is_none());
+        let component_edge = m.layers[&Layer::Component]
+            .edges_added
+            .iter()
+            .find(|e| e.from == "repo:core:app" && e.to == "repo:stdlib:rust_std")
+            .expect("component edge into stdlib");
+        assert!(component_edge.coverage.is_none());
+        let container_edge = m.layers[&Layer::Container]
+            .edges_added
+            .iter()
+            .find(|e| e.from == "repo:core" && e.to == "repo:stdlib")
+            .expect("container edge into stdlib");
+        assert!(container_edge.coverage.is_none());
+
+        let json = serde_json::to_value(&m).unwrap();
+        let symbol_json = json["layers"]["symbol"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == synth)
+            .unwrap();
+        assert!(symbol_json.get("risk").is_none());
+        assert!(symbol_json.get("coverage_target").is_none());
+        assert_eq!(symbol_json["stdlib"]["key"], "rust_std");
+        assert_eq!(symbol_json["stdlib"]["label"], "Rust std");
+        assert_eq!(
+            symbol_json["stdlib"]["members"][0]["qualified_name"],
+            "std::fs::read"
+        );
+    }
+
+    #[test]
+    fn legacy_node_without_risk_deserializes_none() {
         let m = model(
             &[stack(&["create_order", "verify"], 2)],
             &[stack(&["create_order", "run_job"], 5)],
@@ -2139,8 +2655,6 @@ end_of_record
         assert!(node_json.get("risk").is_some());
         node_json.as_object_mut().unwrap().remove("risk");
         let node: NodeDelta = serde_json::from_value(node_json).unwrap();
-        assert_eq!(node.risk, NodeRisk::default());
-        assert_eq!(node.risk.score, 0.0);
-        assert_eq!(node.risk.modifier, 1.0);
+        assert_eq!(node.risk, None);
     }
 }
