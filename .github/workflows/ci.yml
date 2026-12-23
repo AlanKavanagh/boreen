@@ -29,3 +29,5 @@ jobs:
         run: shellcheck -s sh install.sh scripts/*.sh
       - name: Test installer script
         run: sh scripts/test-install.sh
+      - name: Test profile report identity resolution
+        run: sh scripts/test-profile-report.sh
