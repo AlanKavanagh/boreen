@@ -78,7 +78,7 @@ Boreen reads standard profiler outputs through adapters. Each adapter normalizes
 | Adapter id | Input | Notes |
 | --- | --- | --- |
 | `folded` | Folded stacks (`frameA;frameB count`) | Name-only frames require ctags |
-| `pprof` | Gzip-compressed pprof protobuf | Carries function, file, and start line metadata. Enforces a 64 MiB decompression limit. Reverses leaf-first location chains and inline line lists. Skips functionless locations |
+| `pprof` | Gzip-compressed pprof protobuf | Carries function, file, and start line metadata. Demangles Rust legacy and v0 symbol names with hash suffixes stripped and prefers pprof's readable `name`. Enforces a 64 MiB decompression limit. Reverses leaf-first location chains and inline line lists. Skips functionless locations |
 | `cpuprofile` | Chrome, V8, or Node `.cpuprofile` JSON | Builds stacks from `children` with a `parent` fallback. Drops `(root)`, `(program)`, `(idle)`, and `(garbage collector)`. Converts zero-based `lineNumber` to one-based and negative values to absent |
 | `speedscope` | Speedscope sampled or evented JSON | Reads `shared.frames` name, file, and line. Converts time weights and event intervals to integer nanoseconds. Rejects mixed time and non-time units |
 | `perf-script` | Linux `perf script` text | Uses the period after the header colon as the weight, default 1. Reverses indented leaf-first callchains. Strips `+0x` symbol offsets. Skips unsymbolized frames |
@@ -90,7 +90,7 @@ Without a format flag, detection checks gzip magic for `pprof`, then JSON root m
 
 Adapter frames can carry a raw name, qualified name, scope, file path, line, kind, signature, and a test or benchmark hint. Resolution prefers adapter metadata and fills missing fields from ctags. Adapter values win when both sources exist. `ctags_used` is true only when ctags resolved a frame or filled a missing field.
 
-With a file path, hierarchy uses the container and component rules below. `--repo` strips a matching repository prefix from absolute paths. Absolute paths without `--repo` fall back to the file name, so the root container and file stem derive the component. Without a file path, the root container holds the component named by the last scope segment. This keeps JFR class names such as `com.acme.OrderService` in component `OrderService`. Relative layouts such as `src/...` and `<crate>/src/...` keep their existing hierarchy.
+With a file path, hierarchy uses the container and component rules below. `--repo` strips a matching repository prefix from absolute paths. An external path falls back to the file name so the root container and, without a scope, the file stem derive the component. Without a file path, the root container holds the component named by the last scope segment. This keeps JFR class names such as `com.acme.OrderService` in component `OrderService`. Relative layouts such as `src/...` and `<crate>/src/...` keep their existing hierarchy.
 
 Folded and `perf-script` captures are name-only, so they require Universal Ctags. Metadata-rich `pprof`, `cpuprofile`, and `jfr-json` captures skip ctags discovery when no ctags flag is given. `--ctags-bin` or `BOREEN_CTAGS` points at the ctags binary.
 

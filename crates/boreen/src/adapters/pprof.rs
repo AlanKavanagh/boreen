@@ -93,22 +93,35 @@ fn value_index(profile: &Profile) -> usize {
         .unwrap_or(0)
 }
 
-fn frame_for_function(function: &Function, line: &Line, table: &[String]) -> Option<Frame> {
-    let name_text = string_at(table, function.name);
-    let system_text = string_at(table, function.system_name);
-    let qualified = if !system_text.trim().is_empty() {
-        system_text.trim().to_string()
-    } else {
-        name_text.trim().to_string()
-    };
-    if qualified.is_empty() {
+fn readable_symbol(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!("{:#}", rustc_demangle::demangle(trimmed))
+}
+
+fn scope_before_leaf<'a>(qualified: &'a str, leaf: &str) -> Option<&'a str> {
+    if qualified == leaf {
         return None;
     }
-    let raw_name = if !name_text.trim().is_empty() {
-        name_text.trim()
+    qualified
+        .strip_suffix(leaf)
+        .map(|prefix| prefix.trim_end_matches(['.', ':']))
+        .filter(|prefix| !prefix.is_empty())
+}
+
+fn frame_for_function(function: &Function, line: &Line, table: &[String]) -> Option<Frame> {
+    let name_text = readable_symbol(string_at(table, function.name));
+    let system_text = readable_symbol(string_at(table, function.system_name));
+    let raw_name = if !name_text.is_empty() {
+        name_text.as_str()
     } else {
-        qualified.as_str()
+        system_text.as_str()
     };
+    if raw_name.is_empty() {
+        return None;
+    }
     let leaf = raw_name
         .rsplit(['.', ':'])
         .next()
@@ -117,14 +130,15 @@ fn frame_for_function(function: &Function, line: &Line, table: &[String]) -> Opt
     if leaf.is_empty() {
         return None;
     }
-    let scope = if qualified != leaf {
-        qualified
-            .strip_suffix(leaf)
-            .map(|prefix| prefix.trim_end_matches(['.', ':']).to_string())
-            .filter(|prefix| !prefix.is_empty())
+    let readable_name = if scope_before_leaf(raw_name, leaf).is_some() {
+        raw_name
+    } else if scope_before_leaf(&system_text, leaf).is_some() {
+        system_text.as_str()
     } else {
-        None
+        raw_name
     };
+    let qualified = readable_name.to_string();
+    let scope = scope_before_leaf(readable_name, leaf).map(str::to_string);
     let filename = string_at(table, function.filename);
     let file = if filename.trim().is_empty() {
         None
@@ -305,6 +319,116 @@ mod tests {
         assert_eq!(sample.frames[1].name, "create_order");
         assert_eq!(sample.frames[1].file.as_deref(), Some("src/api/orders.go"));
         assert_eq!(sample.frames[1].line, Some(10));
+    }
+
+    #[test]
+    fn demangles_rust_pprof_symbol_names() {
+        let strings: Vec<String> = vec![
+            "",
+            "samples",
+            "cpu",
+            "boreen::diagram::base64_encode",
+            "_ZN6boreen7diagram13base64_encode17hb0427b7db437c6ccE",
+            "crates/boreen/src/diagram.rs",
+            "<hashbrown::raw::RawTableInner>::is_bucket_full",
+            "_RNvMsa_NtCsgvbsrvnw3yD_9hashbrown3rawNtB5_13RawTableInner14is_bucket_full",
+            "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.16.1/src/raw/mod.rs",
+            "_ZN11miniz_oxide7inflate4core10decompress17h34c3cada1156082cE",
+            "src/inflate/core.rs",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let profile = Profile {
+            sample_type: vec![ValueType { r#type: 1 }, ValueType { r#type: 2 }],
+            sample: vec![Sample {
+                location_id: vec![100],
+                value: vec![1],
+            }],
+            location: vec![Location {
+                id: 100,
+                line: vec![
+                    Line {
+                        function_id: 30,
+                        line: 100,
+                    },
+                    Line {
+                        function_id: 20,
+                        line: 2687,
+                    },
+                    Line {
+                        function_id: 10,
+                        line: 79,
+                    },
+                ],
+            }],
+            function: vec![
+                Function {
+                    id: 10,
+                    name: 3,
+                    system_name: 4,
+                    filename: 5,
+                    start_line: 79,
+                },
+                Function {
+                    id: 20,
+                    name: 6,
+                    system_name: 7,
+                    filename: 8,
+                    start_line: 2687,
+                },
+                Function {
+                    id: 30,
+                    name: 0,
+                    system_name: 9,
+                    filename: 10,
+                    start_line: 100,
+                },
+            ],
+            string_table: strings,
+        };
+        let input = AdapterInput {
+            bytes: gzip(&profile.encode_to_vec()),
+            path: std::path::PathBuf::from("x.pprof"),
+        };
+        let capture = parse_capture(&input, Some("pprof"), Side::Base).unwrap();
+        assert_eq!(capture.samples.len(), 1);
+        let frames = &capture.samples[0].frames;
+        assert_eq!(frames.len(), 3);
+
+        assert_eq!(frames[0].name, "base64_encode");
+        assert_eq!(
+            frames[0].qualified_name.as_deref(),
+            Some("boreen::diagram::base64_encode")
+        );
+        assert_eq!(frames[0].scope.as_deref(), Some("boreen::diagram"));
+        assert_eq!(
+            frames[0].file.as_deref(),
+            Some("crates/boreen/src/diagram.rs")
+        );
+        assert_eq!(frames[0].line, Some(79));
+
+        assert_eq!(frames[1].name, "is_bucket_full");
+        assert_eq!(
+            frames[1].qualified_name.as_deref(),
+            Some("<hashbrown::raw::RawTableInner>::is_bucket_full")
+        );
+        assert_eq!(
+            frames[1].scope.as_deref(),
+            Some("<hashbrown::raw::RawTableInner>")
+        );
+        assert_eq!(frames[1].line, Some(2687));
+
+        assert_eq!(frames[2].name, "decompress");
+        assert_eq!(
+            frames[2].qualified_name.as_deref(),
+            Some("miniz_oxide::inflate::core::decompress")
+        );
+        assert_eq!(
+            frames[2].scope.as_deref(),
+            Some("miniz_oxide::inflate::core")
+        );
+        assert_eq!(frames[2].line, Some(100));
     }
 
     #[test]
