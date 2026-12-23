@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 const TEMPLATE: &str = include_str!("diagram/template.html");
 const STYLE: &str = include_str!("diagram/style.css");
+const LOGO_JPG: &[u8] = include_bytes!("diagram/boreen-logo-64.jpg");
 const COMMON_JS: &str = include_str!("diagram/common.js");
 const TEXT_JS: &str = include_str!("diagram/text.js");
 const METRICS_JS: &str = include_str!("diagram/metrics.js");
@@ -56,16 +57,42 @@ pub fn render_diagram_html(model: &DiagramModel) -> Result<String> {
         " hidden"
     };
     let script = script_source();
+    let logo_data_uri = format!("data:image/jpeg;base64,{}", base64_encode(LOGO_JPG));
     Ok(fill_template(
         TEMPLATE,
         &[
             ("__STYLE__", STYLE),
             ("__VERSION__", env!("CARGO_PKG_VERSION")),
+            ("__LOGO_DATA_URI__", logo_data_uri.as_str()),
             ("__EMPTY_HIDDEN__", empty_hidden),
             ("__MODEL_JSON__", &safe_json),
             ("__SCRIPT__", &script),
         ],
     ))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).map_or(0, |&b| u32::from(b));
+        let b2 = chunk.get(2).map_or(0, |&b| u32::from(b));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn fill_template(template: &str, parts: &[(&str, &str)]) -> String {
@@ -498,6 +525,30 @@ mod tests {
         assert!(html.contains("not run-to-run stability"));
         assert!(!html.contains("svgEl(\"title\")"));
         assert!(!html.contains("createElementNS(SVG_NS, \"title\")"));
+    }
+
+    #[test]
+    fn header_embeds_logo_and_github_link() {
+        let html = render_diagram_html(&sample_model()).unwrap();
+        assert!(html.contains("class=\"brand-logo\""));
+        assert!(html.contains("src=\"data:image/jpeg;base64,/9j/"));
+        assert!(!html.contains("__LOGO_DATA_URI__"));
+        assert!(html.contains("href=\"https://github.com/AlanKavanagh/boreen\""));
+        assert!(html.contains("aria-label=\"Boreen on GitHub\""));
+        assert!(html.contains(".brand-logo { width: 28px; height: 28px; flex: none; border-radius: 6px; display: block; }"));
+        assert!(html.contains(".repo-link { display: inline-flex;"));
+        assert!(html.contains(".repo-link svg { width: 18px; height: 18px; fill: currentColor; }"));
+        assert!(html.contains(".repo-link:hover { background: #f1f5f9; color: #0f172a; }"));
+        assert!(html.contains(", .repo-link:focus-visible { outline: 2px solid #2563eb;"));
+    }
+
+    #[test]
+    fn base64_encoder_matches_standard_padding() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
     }
 
     #[test]

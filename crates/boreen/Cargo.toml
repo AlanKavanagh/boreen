@@ -1,6 +1,6 @@
 [package]
 name = "boreen"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Profile-only execution diff report generator"
 license = "MIT"
