@@ -31,14 +31,8 @@ fn method_type_name(method: &Value) -> Option<String> {
     }
 }
 
-impl ProfileAdapter for JfrJsonAdapter {
-    fn id(&self) -> &'static str {
-        "jfr-json"
-    }
-
-    fn parse(&self, input: &AdapterInput, side: Side) -> Result<Capture> {
-        let root: Value = serde_json::from_slice(&input.bytes)
-            .map_err(|err| anyhow!("{side} jfr-json: invalid JSON: {err}"))?;
+impl JfrJsonAdapter {
+    fn parse_value(&self, root: &Value, side: Side) -> Result<Capture> {
         let events: &[Value] = if let Some(events) = root
             .get("recording")
             .and_then(|r| r.get("events"))
@@ -110,6 +104,27 @@ impl ProfileAdapter for JfrJsonAdapter {
             format: "jfr-json",
             samples,
         })
+    }
+}
+
+impl ProfileAdapter for JfrJsonAdapter {
+    fn id(&self) -> &'static str {
+        "jfr-json"
+    }
+
+    fn parse(&self, input: &AdapterInput, side: Side) -> Result<Capture> {
+        let root: Value = serde_json::from_slice(&input.bytes)
+            .map_err(|err| anyhow!("{side} jfr-json: invalid JSON: {err}"))?;
+        self.parse_value(&root, side)
+    }
+
+    fn parse_json_value(
+        &self,
+        value: &Value,
+        _input: &AdapterInput,
+        side: Side,
+    ) -> Result<Capture> {
+        self.parse_value(value, side)
     }
 }
 

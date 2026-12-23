@@ -1,6 +1,7 @@
 use crate::ctags_input::CtagsTag;
 use crate::util::{normalize_path, sanitize_segment};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -76,13 +77,17 @@ pub struct C4Symbol {
 }
 
 impl C4Symbol {
-    pub fn layer_id(&self, layer: Layer) -> String {
+    pub fn layer_id_borrowed(&self, layer: Layer) -> Cow<'_, str> {
         match layer {
-            Layer::System => self.system.clone(),
-            Layer::Container => format!("{}:{}", self.system, self.container),
-            Layer::Component => self.component_id.clone(),
-            Layer::Symbol => self.id.clone(),
+            Layer::System => Cow::Borrowed(self.system.as_str()),
+            Layer::Container => Cow::Owned(format!("{}:{}", self.system, self.container)),
+            Layer::Component => Cow::Borrowed(self.component_id.as_str()),
+            Layer::Symbol => Cow::Borrowed(self.id.as_str()),
         }
+    }
+
+    pub fn layer_id(&self, layer: Layer) -> String {
+        self.layer_id_borrowed(layer).into_owned()
     }
 }
 
@@ -239,25 +244,31 @@ pub fn derive_symbol(tag: &CtagsTag) -> C4Symbol {
 }
 
 fn clean_runtime_frame(raw: &str) -> String {
+    const SUFFIXES: [&str; 3] = [
+        "::{{closure}}",
+        "::_$u7b$$u7b$closure$u7d$$u7d$",
+        "::_$u7b$$u7b$shim$u7d$$u7d$",
+    ];
     let mut key = raw.trim().to_string();
     loop {
-        let before = key.clone();
+        let before = key.len();
         if let Some(idx) = key.rfind("::h") {
             let suffix = &key[idx + 3..];
-            if suffix.len() >= 16 && suffix.chars().all(|c| c.is_ascii_hexdigit()) {
+            if suffix.len() >= 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
                 key.truncate(idx);
             }
         }
-        while let Some(stripped) = key.strip_suffix("::{{closure}}") {
-            key = stripped.to_string();
+        let mut stripped = true;
+        while stripped {
+            stripped = false;
+            for suffix in SUFFIXES {
+                if let Some(len) = key.strip_suffix(suffix).map(str::len) {
+                    key.truncate(len);
+                    stripped = true;
+                }
+            }
         }
-        while let Some(stripped) = key.strip_suffix("::_$u7b$$u7b$closure$u7d$$u7d$") {
-            key = stripped.to_string();
-        }
-        while let Some(stripped) = key.strip_suffix("::_$u7b$$u7b$shim$u7d$$u7d$") {
-            key = stripped.to_string();
-        }
-        if key == before {
+        if key.len() == before {
             break;
         }
     }
@@ -442,21 +453,22 @@ impl SymbolIndex {
         if ids.len() == 1 {
             return self.by_id.get(&ids[0]);
         }
-        let terms: Vec<&str> = prefix
+        let terms: Vec<String> = prefix
             .split("::")
             .map(str::trim)
             .filter(|t| t.len() >= 3)
+            .map(str::to_ascii_lowercase)
             .collect();
         if terms.is_empty() {
             return None;
         }
-        let mut scored: Vec<(usize, &str)> = Vec::new();
+        let mut scored: Vec<(usize, &str)> = Vec::with_capacity(ids.len());
         for id in ids {
             let sym = self.by_id.get(id)?;
             let file_lower = sym.file.to_ascii_lowercase();
             let score = terms
                 .iter()
-                .filter(|term| file_lower.contains(&term.to_ascii_lowercase()))
+                .filter(|term| file_lower.contains(term.as_str()))
                 .count();
             scored.push((score, id.as_str()));
         }

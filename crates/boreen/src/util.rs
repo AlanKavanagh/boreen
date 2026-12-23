@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -23,20 +24,47 @@ impl fmt::Display for Side {
 
 /// Escape JSON so it can be embedded inside an HTML `<script>` element safely.
 pub fn escape_json_for_script(json: &str) -> String {
-    json.replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
+    let bytes = json.as_bytes();
+    let mut out = String::with_capacity(json.len());
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let (replacement, width) = match bytes[i] {
+            b'&' => ("\\u0026", 1),
+            b'<' => ("\\u003c", 1),
+            b'>' => ("\\u003e", 1),
+            0xE2 if i + 2 < bytes.len() && bytes[i + 1] == 0x80 && bytes[i + 2] == 0xA8 => {
+                ("\\u2028", 3)
+            }
+            0xE2 if i + 2 < bytes.len() && bytes[i + 1] == 0x80 && bytes[i + 2] == 0xA9 => {
+                ("\\u2029", 3)
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out.push_str(&json[start..i]);
+        out.push_str(replacement);
+        i += width;
+        start = i;
+    }
+    out.push_str(&json[start..]);
+    out
 }
 
 pub fn normalize_path(path: &str) -> String {
-    let mut s = path.replace('\\', "/");
+    let replaced;
+    let mut s = if path.contains('\\') {
+        replaced = path.replace('\\', "/");
+        replaced.as_str()
+    } else {
+        path
+    };
     while let Some(rest) = s.strip_prefix("./") {
-        s = rest.to_string();
+        s = rest;
     }
-    s = s.trim_start_matches('/').to_string();
-    s
+    s.trim_start_matches('/').to_string()
 }
 
 /// Normalize a source path supplied by a profiler adapter. Non-file URL
@@ -47,21 +75,31 @@ pub fn clean_adapter_file(raw: &str) -> Option<String> {
         return None;
     }
     let rest = if let Some(rest) = trimmed.strip_prefix("file://") {
-        rest.to_string()
+        rest
     } else if trimmed.contains("://")
         || trimmed.starts_with("node:")
         || trimmed.starts_with("webpack:")
     {
         return None;
     } else {
-        trimmed.to_string()
+        trimmed
     };
-    let mut path = rest;
-    if let Some(idx) = path.find(['?', '#']) {
-        path.truncate(idx);
-    }
-    let path = path.replace('\\', "/");
-    let decoded = percent_decode(&path);
+    let path = match rest.find(['?', '#']) {
+        Some(idx) => &rest[..idx],
+        None => rest,
+    };
+    let replaced;
+    let normalized = if path.contains('\\') {
+        replaced = path.replace('\\', "/");
+        replaced.as_str()
+    } else {
+        path
+    };
+    let decoded: Cow<'_, str> = if normalized.contains('%') {
+        Cow::Owned(percent_decode(normalized))
+    } else {
+        Cow::Borrowed(normalized)
+    };
     let trimmed = decoded.trim();
     if trimmed.is_empty() {
         None
@@ -107,12 +145,14 @@ pub fn sanitize_segment(raw: &str) -> String {
             out.push(ch);
         }
     }
-    let trimmed = out.trim_matches('_').to_string();
+    let trimmed = out.trim_matches('_');
     if trimmed.is_empty() {
-        "unknown".to_string()
-    } else {
-        trimmed
+        return "unknown".to_string();
     }
+    if trimmed.len() == out.len() {
+        return out;
+    }
+    trimmed.to_string()
 }
 
 #[cfg(test)]

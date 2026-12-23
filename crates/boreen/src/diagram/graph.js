@@ -1,3 +1,14 @@
+let renderedViewRoot = null;
+
+function applyViewTransform() {
+  hideIdentityCard();
+  if (!renderedViewRoot) return;
+  renderedViewRoot.setAttribute(
+    "transform",
+    "translate(" + state.view.x + "," + state.view.y + ") scale(" + state.view.k + ")"
+  );
+}
+
 function paneSize() {
   const svg = document.getElementById("graph");
   return {
@@ -120,6 +131,7 @@ function renderGraph() {
     document.getElementById("empty-state-text").textContent = V.noSignificantChangesText(summary, defaults);
     clear(document.getElementById("empty-state-actions"));
     clear(svg);
+    renderedViewRoot = null;
     return;
   }
   const data = currentPartition();
@@ -128,21 +140,23 @@ function renderGraph() {
   empty.hidden = hasGraphContent;
   if (!hasGraphContent) renderEmptyState(data);
   clear(svg);
+  renderedViewRoot = null;
   if (!hasGraphContent) return;
 
   const pane = paneSize();
-  layout = V.computeLayout({
-    layer: state.layer,
-    nodes: data.nodes,
-    edges: data.edges,
-    ctx: modelCtx()
-  });
-
   const layoutKey = state.layer + "\u0000" + state.focus + "\u0000" +
     data.nodes.map(function (n) { return n.id; }).join("\u0000") + "\u0000" +
     data.edges.length + "\u0000" + data.edges.map(function (e) { return e.from + ">" + e.to; }).join("\u0000");
   const layoutChanged = state.lastLayoutKey !== layoutKey;
   state.lastLayoutKey = layoutKey;
+  if (layoutChanged) {
+    layout = V.computeLayout({
+      layer: state.layer,
+      nodes: data.nodes,
+      edges: data.edges,
+      ctx: modelCtx()
+    });
+  }
 
   if (state.zoomTo) {
     const targets = state.zoomTo.map(function (id) { return layout.boxes[id]; }).filter(Boolean);
@@ -177,6 +191,7 @@ function renderGraph() {
 
   const root = svgEl("g", { transform: "translate(" + state.view.x + "," + state.view.y + ") scale(" + state.view.k + ")" });
   svg.appendChild(root);
+  renderedViewRoot = root;
 
   const c = modelCtx();
   const ctxWithLayer = layerCtx();

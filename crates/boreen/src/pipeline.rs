@@ -69,6 +69,19 @@ fn display_path(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn ctags_label(path: &Path, rev: Option<&str>) -> String {
+    format!(
+        "auto:{}@{}",
+        display_path(path),
+        rev.filter(|r| !r.trim().is_empty()).unwrap_or("WORK")
+    )
+}
+
+fn normalized_rev(rev: Option<&str>) -> Option<&str> {
+    rev.map(str::trim)
+        .filter(|r| !r.is_empty() && !r.eq_ignore_ascii_case("WORK"))
+}
+
 fn load_or_generate_ctags(
     side: Side,
     explicit: Option<&Path>,
@@ -92,11 +105,7 @@ fn load_or_generate_ctags(
             rev.map(|r| format!(" at rev '{r}'")).unwrap_or_default()
         )
     })?;
-    let label = format!(
-        "auto:{}@{}",
-        display_path(repo),
-        rev.filter(|r| !r.trim().is_empty()).unwrap_or("WORK")
-    );
+    let label = ctags_label(repo, rev);
     Ok((text, label))
 }
 
@@ -166,27 +175,77 @@ pub fn build_diff_model(request: &DiffRequest) -> Result<DiagramModel> {
             .with_context(|| format!("failed to parse {side} ctags '{label}'"))?;
         Ok(Some((tags, label)))
     };
-    let base_ctags = load_side_ctags(
-        Side::Base,
-        request.base_ctags.as_deref(),
-        request.base_ctags.is_some() || base_format_id == "folded" || base_capture.needs_ctags(),
-        request.repo.as_deref(),
-        request.base_rev.as_deref(),
-        request.ctags_bin.as_deref(),
-    )?;
-    let target_ctags = load_side_ctags(
-        Side::Target,
-        request.target_ctags.as_deref(),
-        request.target_ctags.is_some()
-            || target_format_id == "folded"
-            || target_capture.needs_ctags(),
-        request.repo.as_deref(),
-        request.target_rev.as_deref(),
-        request.ctags_bin.as_deref(),
-    )?;
+    let base_needs_ctags =
+        request.base_ctags.is_some() || base_format_id == "folded" || base_capture.needs_ctags();
+    let target_needs_ctags = request.target_ctags.is_some()
+        || target_format_id == "folded"
+        || target_capture.needs_ctags();
+    let auto_repo = |explicit: Option<&Path>| -> Option<&Path> {
+        request.repo.as_deref().or_else(|| {
+            if explicit.is_none() {
+                Some(Path::new("."))
+            } else {
+                None
+            }
+        })
+    };
+    let base_auto_repo = auto_repo(request.base_ctags.as_deref());
+    let target_auto_repo = auto_repo(request.target_ctags.as_deref());
+    let shared_source = (base_needs_ctags
+        && target_needs_ctags
+        && request.base_ctags.is_none()
+        && request.target_ctags.is_none()
+        && base_auto_repo == target_auto_repo
+        && normalized_rev(request.base_rev.as_deref())
+            == normalized_rev(request.target_rev.as_deref()))
+    .then_some(base_auto_repo)
+    .flatten();
 
-    let base_tags = base_ctags.as_ref().map(|(tags, _)| tags.as_slice());
-    let target_tags = target_ctags.as_ref().map(|(tags, _)| tags.as_slice());
+    let mut base_ctags = None;
+    let mut target_ctags = None;
+    let mut shared_ctags = None;
+    if let Some(repo) = shared_source {
+        let (text, _) = load_or_generate_ctags(
+            Side::Base,
+            None,
+            Some(repo),
+            request.base_rev.as_deref(),
+            request.ctags_bin.as_deref(),
+        )
+        .with_context(|| {
+            "profiles require ctags to resolve frames without file or scope metadata".to_string()
+        })?;
+        let label = ctags_label(repo, request.base_rev.as_deref());
+        let tags = parse_ctags_json(&text, Side::Base)
+            .with_context(|| format!("failed to parse base ctags '{label}'"))?;
+        shared_ctags = Some(tags);
+    } else {
+        base_ctags = load_side_ctags(
+            Side::Base,
+            request.base_ctags.as_deref(),
+            base_needs_ctags,
+            request.repo.as_deref(),
+            request.base_rev.as_deref(),
+            request.ctags_bin.as_deref(),
+        )?;
+        target_ctags = load_side_ctags(
+            Side::Target,
+            request.target_ctags.as_deref(),
+            target_needs_ctags,
+            request.repo.as_deref(),
+            request.target_rev.as_deref(),
+            request.ctags_bin.as_deref(),
+        )?;
+    }
+
+    let base_tags = base_ctags
+        .as_ref()
+        .map(|(tags, _)| tags.as_slice())
+        .or_else(|| shared_ctags.as_deref());
+    let target_tags = target_ctags
+        .as_ref()
+        .map(|(tags, _)| tags.as_slice())
+        .or_else(|| shared_ctags.as_deref());
     let base_resolved = resolve_capture(base_capture, &context, request.repo.as_deref(), base_tags);
     let target_resolved = resolve_capture(
         target_capture,
@@ -194,14 +253,20 @@ pub fn build_diff_model(request: &DiffRequest) -> Result<DiagramModel> {
         request.repo.as_deref(),
         target_tags,
     );
-    let base_ctags_label = base_ctags
-        .as_ref()
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| "not used (adapter metadata)".to_string());
-    let target_ctags_label = target_ctags
-        .as_ref()
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| "not used (adapter metadata)".to_string());
+    let base_ctags_label = if let Some((_, label)) = &base_ctags {
+        label.clone()
+    } else if let Some(repo) = shared_source {
+        ctags_label(repo, request.base_rev.as_deref())
+    } else {
+        "not used (adapter metadata)".to_string()
+    };
+    let target_ctags_label = if let Some((_, label)) = &target_ctags {
+        label.clone()
+    } else if let Some(repo) = shared_source {
+        ctags_label(repo, request.target_rev.as_deref())
+    } else {
+        "not used (adapter metadata)".to_string()
+    };
 
     let base_coverage = match request.base_coverage.as_deref() {
         Some(path) => {

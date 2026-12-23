@@ -47,7 +47,7 @@ cargo bench -p boreen -- --test
 
 Criterion writes the HTML report to `target/criterion/report/index.html`.
 
-The `Bench` workflow runs on pushes to `main` and on manual dispatch. It restores `criterion-main` from the latest successful run on `main`, then runs `cargo bench -p boreen --bench pipeline -- --save-baseline main` against that baseline. On `main`, it uploads `criterion-main` with 90-day retention. Every successful run uploads `criterion-report` with 30-day retention. Pull requests compile the benchmarks in the `CI` workflow and do not run them. Treat the comparison as a trend because GitHub-hosted runner performance varies between runs.
+The `Bench` workflow runs on pushes to `main` and on manual dispatch. It restores `criterion-main` from the latest successful run on `main`, then runs `cargo bench -p boreen --bench pipeline -- --save-baseline main` against that baseline. On `main`, it uploads `criterion-main` with 90-day retention. The artifact includes the Criterion HTML report. Pull requests compile the benchmarks in the `CI` workflow and do not run them. Treat the comparison as a trend because GitHub-hosted runner performance varies between runs.
 
 ## Check scripts and installer
 

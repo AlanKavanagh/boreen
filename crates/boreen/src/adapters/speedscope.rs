@@ -92,6 +92,41 @@ fn index_from_value(value: &Value, side: Side) -> Result<u64> {
         .ok_or_else(|| anyhow!("{side} speedscope: frame index must be a non-negative integer"))
 }
 
+fn frame_index(frame_count: usize, index: u64, side: Side) -> Result<usize> {
+    usize::try_from(index)
+        .ok()
+        .filter(|idx| *idx < frame_count)
+        .ok_or_else(|| anyhow!("{side} speedscope: frame index {index} out of range"))
+}
+
+fn ensure_frame_cached(
+    frames: &[Value],
+    cache: &mut [Option<Frame>],
+    index: u64,
+    side: Side,
+) -> Result<()> {
+    let idx = frame_index(frames.len(), index, side)?;
+    if cache[idx].is_none() {
+        cache[idx] = Some(frame_at(frames, index, side)?);
+    }
+    Ok(())
+}
+
+fn cached_frame(
+    frames: &[Value],
+    cache: &mut [Option<Frame>],
+    index: u64,
+    side: Side,
+) -> Result<Frame> {
+    let idx = frame_index(frames.len(), index, side)?;
+    if let Some(frame) = &cache[idx] {
+        return Ok(frame.clone());
+    }
+    let frame = frame_at(frames, index, side)?;
+    cache[idx] = Some(frame.clone());
+    Ok(frame)
+}
+
 impl ProfileAdapter for SpeedscopeAdapter {
     fn id(&self) -> &'static str {
         "speedscope"
@@ -100,6 +135,21 @@ impl ProfileAdapter for SpeedscopeAdapter {
     fn parse(&self, input: &AdapterInput, side: Side) -> Result<Capture> {
         let root: Value = serde_json::from_slice(&input.bytes)
             .map_err(|err| anyhow!("{side} speedscope: invalid JSON: {err}"))?;
+        self.parse_profile(&root, side)
+    }
+
+    fn parse_json_value(
+        &self,
+        value: &Value,
+        _input: &AdapterInput,
+        side: Side,
+    ) -> Result<Capture> {
+        self.parse_profile(value, side)
+    }
+}
+
+impl SpeedscopeAdapter {
+    fn parse_profile(&self, root: &Value, side: Side) -> Result<Capture> {
         let frames = root
             .get("shared")
             .and_then(|s| s.get("frames"))
@@ -139,6 +189,7 @@ impl ProfileAdapter for SpeedscopeAdapter {
         }
 
         let mut samples = Vec::new();
+        let mut frame_cache: Vec<Option<Frame>> = vec![None; frames.len()];
         for (profile, unit) in profiles.iter().zip(parsed_units.iter()) {
             let profile_type = profile
                 .get("type")
@@ -181,7 +232,13 @@ impl ProfileAdapter for SpeedscopeAdapter {
                         };
                         let mut out_frames = Vec::with_capacity(stack.len());
                         for idx in stack {
-                            out_frames.push(frame_at(frames, index_from_value(idx, side)?, side)?);
+                            let frame_index = index_from_value(idx, side)?;
+                            out_frames.push(cached_frame(
+                                frames,
+                                &mut frame_cache,
+                                frame_index,
+                                side,
+                            )?);
                         }
                         samples.push(CaptureSample {
                             frames: out_frames,
@@ -219,7 +276,12 @@ impl ProfileAdapter for SpeedscopeAdapter {
                                 if let Some(weight) = unit.to_nanos(delta, side)? {
                                     let mut stack_frames = Vec::with_capacity(open.len());
                                     for idx in &open {
-                                        stack_frames.push(frame_at(frames, *idx, side)?);
+                                        stack_frames.push(cached_frame(
+                                            frames,
+                                            &mut frame_cache,
+                                            *idx,
+                                            side,
+                                        )?);
                                     }
                                     samples.push(CaptureSample {
                                         frames: stack_frames,
@@ -238,7 +300,7 @@ impl ProfileAdapter for SpeedscopeAdapter {
                                 let idx = frame.ok_or_else(|| {
                                     anyhow!("{side} speedscope: open event {i} missing frame")
                                 })?;
-                                frame_at(frames, idx, side)?;
+                                ensure_frame_cached(frames, &mut frame_cache, idx, side)?;
                                 open.push(idx);
                             }
                             "C" => {

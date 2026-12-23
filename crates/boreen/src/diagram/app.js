@@ -74,7 +74,7 @@ function clientToSvg(ev) {
 
 function zoomAt(factor, cx, cy) {
   state.view = V.zoomAt(state.view, factor, cx, cy);
-  renderGraph();
+  applyViewTransform();
 }
 
 function render() {
@@ -155,7 +155,7 @@ if (btnFit) {
   btnFit.addEventListener("click", function () {
     const pane = paneSize();
     state.view = V.fitView(pane.w, pane.h, layout.width, layout.height, 24);
-    renderGraph();
+    applyViewTransform();
   });
 }
 document.getElementById("btn-reset").addEventListener("click", function () {
@@ -200,7 +200,7 @@ svg.addEventListener("pointermove", function (ev) {
   const p = clientToSvg(ev);
   state.view.x = state.dragging.vx + (p.x - state.dragging.ux);
   state.view.y = state.dragging.vy + (p.y - state.dragging.uy);
-  renderGraph();
+  applyViewTransform();
 });
 function endDrag() {
   state.dragging = null;
@@ -220,20 +220,20 @@ svg.addEventListener("keydown", function (ev) {
   const pane = paneSize();
   const step = 48;
   if (ev.key === "ArrowLeft") {
-    state.view.x += step; renderGraph(); ev.preventDefault();
+    state.view.x += step; applyViewTransform(); ev.preventDefault();
   } else if (ev.key === "ArrowRight") {
-    state.view.x -= step; renderGraph(); ev.preventDefault();
+    state.view.x -= step; applyViewTransform(); ev.preventDefault();
   } else if (ev.key === "ArrowUp") {
-    state.view.y += step; renderGraph(); ev.preventDefault();
+    state.view.y += step; applyViewTransform(); ev.preventDefault();
   } else if (ev.key === "ArrowDown") {
-    state.view.y -= step; renderGraph(); ev.preventDefault();
+    state.view.y -= step; applyViewTransform(); ev.preventDefault();
   } else if (ev.key === "+" || ev.key === "=") {
     zoomAt(1.2, pane.w / 2, pane.h / 2); ev.preventDefault();
   } else if (ev.key === "-" || ev.key === "_") {
     zoomAt(1 / 1.2, pane.w / 2, pane.h / 2); ev.preventDefault();
   } else if (ev.key === "f" || ev.key === "F" || ev.key === "0") {
     state.view = V.fitView(pane.w, pane.h, layout.width, layout.height, 24);
-    renderGraph(); ev.preventDefault();
+    applyViewTransform(); ev.preventDefault();
   } else if (ev.key === "Escape") {
     ev.preventDefault();
     if (hideIdentityCard()) return;

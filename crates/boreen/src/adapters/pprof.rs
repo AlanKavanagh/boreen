@@ -3,7 +3,7 @@ use crate::util::{clean_adapter_file, Side};
 use anyhow::{anyhow, bail, Result};
 use flate2::read::GzDecoder;
 use prost::Message;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io::Read;
 
 const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
@@ -165,15 +165,16 @@ impl ProfileAdapter for PprofAdapter {
         }
         let profile = Profile::decode(decoded.as_slice())
             .map_err(|err| anyhow!("{side} pprof: invalid profile protobuf: {err}"))?;
-        let locations: BTreeMap<u64, &Location> =
+        let locations: HashMap<u64, &Location> =
             profile.location.iter().map(|loc| (loc.id, loc)).collect();
-        let functions: BTreeMap<u64, &Function> = profile
+        let functions: HashMap<u64, &Function> = profile
             .function
             .iter()
             .map(|func| (func.id, func))
             .collect();
         let value_idx = value_index(&profile);
         let mut samples = Vec::new();
+        let mut frame_cache: HashMap<(u64, i64), Option<Frame>> = HashMap::new();
         for sample in &profile.sample {
             let weight = sample.value.get(value_idx).copied().unwrap_or(0);
             if weight < 0 {
@@ -188,8 +189,13 @@ impl ProfileAdapter for PprofAdapter {
                     let Some(function) = functions.get(&line.function_id) else {
                         continue;
                     };
-                    if let Some(frame) = frame_for_function(function, line, &profile.string_table) {
-                        frames.push(frame);
+                    let frame = frame_cache
+                        .entry((line.function_id, line.line))
+                        .or_insert_with(|| {
+                            frame_for_function(function, line, &profile.string_table)
+                        });
+                    if let Some(frame) = frame {
+                        frames.push(frame.clone());
                     }
                 }
             }
