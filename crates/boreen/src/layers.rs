@@ -100,18 +100,29 @@ fn file_stem(file_name: &str) -> &str {
     }
 }
 
-fn top_scope(scope: &str) -> Option<&str> {
-    let first = scope
-        .trim()
+fn top_scope<'a>(scope: &'a str, container: &str, system: &str) -> Option<&'a str> {
+    let mut trimmed = scope.trim();
+    loop {
+        let before = trimmed;
+        trimmed =
+            trimmed.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '<' | '&' | '*'));
+        trimmed = trimmed
+            .strip_prefix("mut ")
+            .or_else(|| trimmed.strip_prefix("dyn "))
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+        if trimmed == before {
+            break;
+        }
+    }
+    let mut segments = trimmed
         .split("::")
-        .next()
-        .unwrap_or("")
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim();
-    if first.is_empty() {
-        None
+        .flat_map(|part| part.split('.'))
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let first = segments.next()?;
+    if first == container || first == system {
+        segments.next()
     } else {
         Some(first)
     }
@@ -210,7 +221,7 @@ pub fn derive_symbol_with_context(tag: &CtagsTag, context: &LayerContext) -> C4S
         .map(str::to_string);
     let component = scope
         .as_deref()
-        .and_then(top_scope)
+        .and_then(|scope| top_scope(scope, &container, &system))
         .map(sanitize_segment)
         .filter(|c| c != "unknown")
         .unwrap_or(stem_component);
@@ -616,9 +627,7 @@ mod tests {
             &tag(
                 "deserialize_option",
                 "de.rs",
-                Some(
-                    "<&mut serde_json::de::Deserializer<R> as serde_core::de::Deserializer>",
-                ),
+                Some("<&mut serde_json::de::Deserializer<R> as serde_core::de::Deserializer>"),
                 Some(1),
             ),
             &context,

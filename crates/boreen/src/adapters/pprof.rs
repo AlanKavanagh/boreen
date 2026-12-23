@@ -93,22 +93,35 @@ fn value_index(profile: &Profile) -> usize {
         .unwrap_or(0)
 }
 
-fn frame_for_function(function: &Function, line: &Line, table: &[String]) -> Option<Frame> {
-    let name_text = string_at(table, function.name);
-    let system_text = string_at(table, function.system_name);
-    let qualified = if !system_text.trim().is_empty() {
-        system_text.trim().to_string()
-    } else {
-        name_text.trim().to_string()
-    };
-    if qualified.is_empty() {
+fn readable_symbol(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!("{:#}", rustc_demangle::demangle(trimmed))
+}
+
+fn scope_before_leaf<'a>(qualified: &'a str, leaf: &str) -> Option<&'a str> {
+    if qualified == leaf {
         return None;
     }
-    let raw_name = if !name_text.trim().is_empty() {
-        name_text.trim()
+    qualified
+        .strip_suffix(leaf)
+        .map(|prefix| prefix.trim_end_matches(['.', ':']))
+        .filter(|prefix| !prefix.is_empty())
+}
+
+fn frame_for_function(function: &Function, line: &Line, table: &[String]) -> Option<Frame> {
+    let name_text = readable_symbol(string_at(table, function.name));
+    let system_text = readable_symbol(string_at(table, function.system_name));
+    let raw_name = if !name_text.is_empty() {
+        name_text.as_str()
     } else {
-        qualified.as_str()
+        system_text.as_str()
     };
+    if raw_name.is_empty() {
+        return None;
+    }
     let leaf = raw_name
         .rsplit(['.', ':'])
         .next()
@@ -117,14 +130,15 @@ fn frame_for_function(function: &Function, line: &Line, table: &[String]) -> Opt
     if leaf.is_empty() {
         return None;
     }
-    let scope = if qualified != leaf {
-        qualified
-            .strip_suffix(leaf)
-            .map(|prefix| prefix.trim_end_matches(['.', ':']).to_string())
-            .filter(|prefix| !prefix.is_empty())
+    let readable_name = if scope_before_leaf(raw_name, leaf).is_some() {
+        raw_name
+    } else if scope_before_leaf(&system_text, leaf).is_some() {
+        system_text.as_str()
     } else {
-        None
+        raw_name
     };
+    let qualified = readable_name.to_string();
+    let scope = scope_before_leaf(readable_name, leaf).map(str::to_string);
     let filename = string_at(table, function.filename);
     let file = if filename.trim().is_empty() {
         None
@@ -388,7 +402,10 @@ mod tests {
             Some("boreen::diagram::base64_encode")
         );
         assert_eq!(frames[0].scope.as_deref(), Some("boreen::diagram"));
-        assert_eq!(frames[0].file.as_deref(), Some("crates/boreen/src/diagram.rs"));
+        assert_eq!(
+            frames[0].file.as_deref(),
+            Some("crates/boreen/src/diagram.rs")
+        );
         assert_eq!(frames[0].line, Some(79));
 
         assert_eq!(frames[1].name, "is_bucket_full");
@@ -407,7 +424,10 @@ mod tests {
             frames[2].qualified_name.as_deref(),
             Some("miniz_oxide::inflate::core::decompress")
         );
-        assert_eq!(frames[2].scope.as_deref(), Some("miniz_oxide::inflate::core"));
+        assert_eq!(
+            frames[2].scope.as_deref(),
+            Some("miniz_oxide::inflate::core")
+        );
         assert_eq!(frames[2].line, Some(100));
     }
 
