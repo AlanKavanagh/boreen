@@ -62,6 +62,7 @@ function resetFilters() {
   const filterState = V.defaultFilterState(defaults, state.layer);
   Object.assign(state, filterState);
   state.focus = "";
+  state.fileFilter = [];
   clearPromotions();
   clearSelection();
   state.view = { x: 0, y: 0, k: 1 };
@@ -107,6 +108,7 @@ function layerState(extra) {
   return Object.assign({
     layer: state.layer,
     focus: state.focus,
+    fileFilter: state.fileFilter || [],
     hideTests: state.hideTests,
     coverageOnly: state.coverageOnly,
     materialOnly: state.materialOnly,
@@ -130,6 +132,7 @@ function symbolViewState() {
   return layerState({
     layer: "symbol",
     focus: "",
+    fileFilter: [],
     topN: 0,
     minEdgeWeight: 0,
     selected: null,
@@ -194,6 +197,12 @@ function applyLedgerReveal(entry) {
     else state.edgeKinds[reveal.kind] = true;
   } else if (reveal.action === "clear-focus") {
     state.focus = "";
+    state.selected = null;
+    state.selectedEdge = null;
+    state.lastLayoutKey = null;
+    clearPromotions();
+  } else if (reveal.action === "clear-file-filter") {
+    state.fileFilter = [];
     state.selected = null;
     state.selectedEdge = null;
     state.lastLayoutKey = null;
@@ -274,7 +283,7 @@ function fileGroups(nodes) {
   const groups = new Map();
   for (const n of nodes) {
     if (n.stdlib) continue;
-    const file = n.file || "(no ctags file)";
+    const file = V.nodeFileKey(n);
     let g = groups.get(file);
     if (!g) {
       g = { file: file, count: 0, score: 0, topNode: n };
@@ -293,6 +302,49 @@ function fileGroups(nodes) {
     if (b.count !== a.count) return b.count - a.count;
     return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
   });
+}
+
+function topFileGroups() {
+  return fileGroups(V.filteredSymbolNodes(symbolLayer(), state)).slice(0, 3);
+}
+
+function sameFiles(a, b) {
+  const x = (a || []).slice().sort();
+  const y = (b || []).slice().sort();
+  if (x.length !== y.length) return false;
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] !== y[i]) return false;
+  }
+  return true;
+}
+
+function clearFileFilter() {
+  state.fileFilter = [];
+  state.selected = null;
+  state.selectedEdge = null;
+  state.lastLayoutKey = null;
+  clearPromotions();
+  syncControls();
+  render();
+}
+
+function showOnlyFiles(files) {
+  const list = (files || []).filter(Boolean);
+  if (!list.length) return;
+  if (state.layer !== "symbol" && applicable.indexOf("symbol") >= 0) {
+    state.layer = "symbol";
+    state.topN = 40;
+    state.minEdgeWeight = 0;
+    state.view = { x: 0, y: 0, k: 1 };
+  }
+  state.fileFilter = list.slice();
+  state.focus = "";
+  state.selected = null;
+  state.selectedEdge = null;
+  state.lastLayoutKey = null;
+  clearPromotions();
+  syncControls();
+  render();
 }
 
 function edgeDisplayEndpoint(id) {
@@ -327,6 +379,47 @@ function appendCoverageBriefLine(list) {
     " · " + uncovered + " uncovered, " + partial + " partial symbol(s); edge coverage derived from endpoint line coverage."
   ));
   list.appendChild(covLine);
+}
+
+function renderFiles() {
+  const list = document.getElementById("files-list");
+  const note = document.getElementById("files-note");
+  clear(list);
+  note.textContent = "symbol layer";
+  const groups = topFileGroups();
+  if (!groups.length) {
+    const li = htmlEl("li");
+    li.appendChild(htmlEl("span", "none from observed symbol deltas.", "muted"));
+    list.appendChild(li);
+    return;
+  }
+  groups.forEach(function (g) {
+    const li = htmlEl("li");
+    const code = htmlEl("button", g.file, "link-code");
+    code.type = "button";
+    code.title = "Select the top shifted symbol in this file";
+    code.addEventListener("click", function () {
+      if (g.topNode) selectSymbolNode(g.topNode.id);
+    });
+    li.appendChild(code);
+    li.appendChild(document.createTextNode(" (" + g.count + " shift" + (g.count === 1 ? "" : "s") +
+      ", " + g.score.toFixed(2) + " pp abs)"));
+    list.appendChild(li);
+  });
+  const files = groups.map(function (g) { return g.file; });
+  const active = sameFiles(state.fileFilter, files);
+  const action = htmlEl("li");
+  const btn = htmlEl("button", active ? "Clear file filter" : "Show only these files", "link-code");
+  btn.type = "button";
+  btn.title = active
+    ? "Clear the file filter and show every file again"
+    : "Filter the graph to nodes and edges in " + files.join(", ");
+  btn.addEventListener("click", function () {
+    if (active) clearFileFilter();
+    else showOnlyFiles(files);
+  });
+  action.appendChild(btn);
+  list.appendChild(action);
 }
 
 function renderBrief() {
@@ -428,28 +521,6 @@ function renderBrief() {
     }
   }
   list.appendChild(topLine);
-
-  const groups = fileGroups(allSymbolNodes);
-  const fileLine = htmlEl("li");
-  fileLine.appendChild(document.createTextNode("Files worth opening: "));
-  if (!groups.length) {
-    fileLine.appendChild(htmlEl("span", "none from observed symbol deltas.", "muted"));
-  } else {
-    groups.slice(0, 3).forEach(function (g, idx) {
-      if (idx) fileLine.appendChild(document.createTextNode("; "));
-      const code = htmlEl("button", g.file, "link-code");
-      code.type = "button";
-      code.title = "Select the top shifted symbol in this file";
-      code.addEventListener("click", function () {
-        if (g.topNode) selectSymbolNode(g.topNode.id);
-      });
-      fileLine.appendChild(code);
-      fileLine.appendChild(document.createTextNode(" (" + g.count + " shift" + (g.count === 1 ? "" : "s") +
-        ", " + g.score.toFixed(2) + " pp abs)"));
-    });
-    fileLine.appendChild(document.createTextNode("."));
-  }
-  list.appendChild(fileLine);
   appendCoverageBriefLine(list);
 }
 
@@ -619,6 +690,7 @@ function selectItemInLayer(targetLayer, nodeId, edge) {
   if (state.layer !== targetLayer) {
     state.layer = targetLayer;
     state.focus = "";
+    state.fileFilter = [];
     clearPromotions();
   }
   if (state.focus && nodeId && !V.matchesFocus(nodeId, state.focus)) {
@@ -628,6 +700,21 @@ function selectItemInLayer(targetLayer, nodeId, edge) {
   if (state.focus && edge && !(V.matchesFocus(edge.from, state.focus) && V.matchesFocus(edge.to, state.focus))) {
     state.focus = "";
     clearPromotions();
+  }
+  if (state.fileFilter && state.fileFilter.length) {
+    const layerNodes = ((model.layers && model.layers[targetLayer] && model.layers[targetLayer].nodes) || []);
+    const allowed = new Set(state.fileFilter);
+    const nodeById = new Map(layerNodes.map(function (n) { return [n.id, n]; }));
+    const outside = function (id) {
+      const n = nodeById.get(id);
+      return !n || !allowed.has(V.nodeFileKey(n));
+    };
+    if (targetLayer !== "symbol" ||
+        (nodeId && outside(nodeId)) ||
+        (edge && (outside(edge.from) || outside(edge.to)))) {
+      state.fileFilter = [];
+      clearPromotions();
+    }
   }
   if (nodeId) state.promotedNodes.add(nodeId);
   if (edge) {
@@ -674,6 +761,7 @@ function renderToolbar() {
     btn.addEventListener("click", function () {
       state.layer = layer;
       state.focus = "";
+      state.fileFilter = [];
       state.selected = null;
       state.selectedEdge = null;
       state.view = { x: 0, y: 0, k: 1 };
@@ -706,6 +794,27 @@ function renderToolbar() {
     });
     span.appendChild(clearBtn);
     chip.appendChild(span);
+  }
+
+  const fileChip = document.getElementById("file-chip");
+  if (fileChip) {
+    clear(fileChip);
+    if (state.fileFilter && state.fileFilter.length) {
+      const span = htmlEl("span", null, "chip");
+      const label = state.fileFilter.length === 1
+        ? state.fileFilter[0]
+        : state.fileFilter.length + " files";
+      const text = htmlEl("span", "files: " + label);
+      text.title = state.fileFilter.join(", ");
+      span.appendChild(text);
+      const clearBtn = htmlEl("button", "×");
+      clearBtn.type = "button";
+      clearBtn.title = "Clear file filter";
+      clearBtn.setAttribute("aria-label", "Clear file filter");
+      clearBtn.addEventListener("click", clearFileFilter);
+      span.appendChild(clearBtn);
+      fileChip.appendChild(span);
+    }
   }
 
   const sampleChip = document.getElementById("sample-chip");
@@ -782,6 +891,10 @@ function statusText() {
   const hidden = ledger.entries.filter(function (e) { return !e.informational && e.count > 0; });
   const hasFocusEntry = hidden.some(function (e) { return e.reason === "focus"; });
   if (state.focus && !hasFocusEntry) bits.push("focus " + state.focus);
+  const hasFileEntry = hidden.some(function (e) { return e.reason === "file-filter"; });
+  if (state.fileFilter && state.fileFilter.length && !hasFileEntry) {
+    bits.push("files: " + state.fileFilter.length);
+  }
   if (hidden.length) {
     bits.push("hidden: " + hidden.map(function (e) { return V.ledgerEntryText(e, { omitReveal: true }); }).join("; "));
   }
@@ -1210,12 +1323,21 @@ function renderDetails() {
 
 function syncPanelToggles() {
   document.body.classList.toggle("review-collapsed", !!state.reviewCollapsed);
+  const files = document.getElementById("files");
   const brief = document.getElementById("brief");
   const triage = document.getElementById("triage");
+  const filesBtn = document.getElementById("btn-toggle-files");
   const briefBtn = document.getElementById("btn-toggle-brief");
   const triageBtn = document.getElementById("btn-toggle-triage");
+  if (files) files.classList.toggle("collapsed", state.filesCollapsed);
   if (brief) brief.classList.toggle("collapsed", state.briefCollapsed);
   if (triage) triage.classList.toggle("collapsed", state.triageCollapsed);
+  if (filesBtn) {
+    filesBtn.textContent = state.filesCollapsed ? "▸" : "▾";
+    filesBtn.setAttribute("aria-expanded", String(!state.filesCollapsed));
+    filesBtn.title = state.filesCollapsed ? "Expand files worth opening" : "Collapse files worth opening";
+    filesBtn.setAttribute("aria-label", state.filesCollapsed ? "Expand files worth opening" : "Collapse files worth opening");
+  }
   if (briefBtn) {
     briefBtn.textContent = state.briefCollapsed ? "▸" : "▾";
     briefBtn.setAttribute("aria-expanded", String(!state.briefCollapsed));

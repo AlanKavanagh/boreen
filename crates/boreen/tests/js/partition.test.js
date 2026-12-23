@@ -244,6 +244,33 @@ test("focus filters before residual grouping", () => {
   assert.equal(p.residualNodes[0].suppressedEdgeCount, 0);
 });
 
+test("file filter keeps nodes in selected files and edges between them", () => {
+  const a = "sys:cont:comp::a";
+  const b = "sys:cont:comp::b";
+  const c = "sys:cont:comp::c";
+  const layer = {
+    layer: "symbol",
+    nodes: [
+      node(a, "changed", 20, 20, { file: "src/a.rs" }),
+      node(b, "changed", 20, 20, { file: "src/a.rs" }),
+      node(c, "changed", 20, 20, { file: "src/c.rs" })
+    ],
+    edges_added: [edge(a, b, true, 0, 10), edge(a, c, true, 0, 10)],
+    edges_removed: []
+  };
+  const state = baseState({ materialOnly: false, fileFilter: ["src/a.rs"] });
+  const p = C4.partitionLayer(layer, state, ctx);
+  assert.deepEqual(p.nodes.map((n) => n.id), [a, b]);
+  assert.deepEqual(p.edges.map(C4.edgeKey), [C4.edgeKey({ from: a, to: b })]);
+  const ledger = C4.hiddenLedger(layer, state, ctx, { partition: p });
+  const entry = ledger.entries.find((e) => e.reason === "file-filter");
+  assert.equal(entry.nodeCount, 1);
+  assert.equal(entry.edgeCount, 1);
+  assert.equal(entry.reveal.action, "clear-file-filter");
+  assert.equal(ledger.accounting.reconcileNodes, true);
+  assert.equal(ledger.accounting.reconcileEdges, true);
+});
+
 test("summaries and label selection are pure and deterministic", () => {
   const layer = {
     layer: "symbol",

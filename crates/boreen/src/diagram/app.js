@@ -9,6 +9,7 @@ const initialFilters = V.defaultFilterState(defaults, applicable[0] || "symbol")
 const state = {
   layer: applicable[0] || "symbol",
   focus: "",
+  fileFilter: [],
   selected: null,
   selectedEdge: null,
   view: { x: 0, y: 0, k: 1 },
@@ -23,6 +24,7 @@ const state = {
   coverageOnly: initialFilters.coverageOnly,
   nodeKinds: Object.assign({}, initialFilters.nodeKinds),
   edgeKinds: Object.assign({}, initialFilters.edgeKinds),
+  filesCollapsed: false,
   briefCollapsed: false,
   triageCollapsed: false,
   reviewCollapsed: narrowViewport,
@@ -48,6 +50,7 @@ function drillDown(id) {
   if (!next) return;
   clearPromotions();
   state.focus = id;
+  state.fileFilter = [];
   state.layer = next;
   state.selected = null;
   state.selectedEdge = null;
@@ -83,6 +86,7 @@ function render() {
   clearHiddenSelection();
   populateFindOptions();
   renderToolbar();
+  renderFiles();
   renderBrief();
   renderTriage();
   renderDetails();
@@ -146,6 +150,14 @@ const btnToggleBrief = document.getElementById("btn-toggle-brief");
 if (btnToggleBrief) {
   btnToggleBrief.addEventListener("click", function () {
     state.briefCollapsed = !state.briefCollapsed;
+    syncPanelToggles();
+    renderGraph();
+  });
+}
+const btnToggleFiles = document.getElementById("btn-toggle-files");
+if (btnToggleFiles) {
+  btnToggleFiles.addEventListener("click", function () {
+    state.filesCollapsed = !state.filesCollapsed;
     syncPanelToggles();
     renderGraph();
   });
@@ -258,6 +270,8 @@ svg.addEventListener("keydown", function (ev) {
       clearSelection(); render();
     } else if (state.focus) {
       state.focus = ""; state.lastLayoutKey = null; clearPromotions(); render();
+    } else if (state.fileFilter && state.fileFilter.length) {
+      state.fileFilter = []; state.lastLayoutKey = null; clearPromotions(); render();
     }
   }
 });

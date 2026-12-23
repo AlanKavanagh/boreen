@@ -92,6 +92,10 @@ C4View.matchesFocus = function (id, focus) {
   return id === focus || String(id).startsWith(focus + ":");
 };
 
+C4View.nodeFileKey = function (node) {
+  return (node && node.file) || "(no ctags file)";
+};
+
 C4View.primaryCoverage = function (node) {
   if (!node) return null;
   if (node.change === "removed") return node.coverage_base || null;

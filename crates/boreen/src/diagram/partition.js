@@ -159,6 +159,8 @@ C4.partitionLayer = function (layerModel, state, ctx) {
   const materialityOn = !!state.materialOnly && Number(state.materialityPct) > 0;
   const threshold = Number(state.materialityPct) || 0;
   const focus = state.focus || "";
+  const fileFilter = Array.isArray(state.fileFilter) ? state.fileFilter.filter(Boolean) : [];
+  const fileSet = fileFilter.length ? new Set(fileFilter) : null;
   const minEdgeWeight = Number(state.minEdgeWeight) || 0;
   const topN = Number(state.topN) || 0;
   const promotedNodes = toSet(state.promotedNodes);
@@ -206,6 +208,13 @@ C4.partitionLayer = function (layerModel, state, ctx) {
   stage("focus",
     function (n) { return C4.matchesFocus(n.id, focus); },
     function (e) { return !focus || (C4.matchesFocus(e.from, focus) && C4.matchesFocus(e.to, focus)); });
+
+  stage("file-filter",
+    fileSet ? function (n) { return fileSet.has(C4.nodeFileKey(n)); } : null,
+    fileSet ? function (e) {
+      const a = rawNodeMap.get(e.from), b = rawNodeMap.get(e.to);
+      return !!(a && b && fileSet.has(C4.nodeFileKey(a)) && fileSet.has(C4.nodeFileKey(b)));
+    } : null);
 
   if (materialityOn) {
     const materialEdges = edges.filter(function (e) {
@@ -629,6 +638,16 @@ C4.hiddenLedger = function (layerModel, state, ctx, options) {
     const entry = makeEntry("focus", "Focus filter", focus.nodes, focus.edges, ctx, {
       action: "clear-focus",
       label: "Clear focus",
+      description: null
+    });
+    if (entry) entries.push(entry);
+  }
+
+  const fileFilter = stageMap.get("file-filter");
+  if (fileFilter) {
+    const entry = makeEntry("file-filter", "File filter", fileFilter.nodes, fileFilter.edges, ctx, {
+      action: "clear-file-filter",
+      label: "Clear file filter",
       description: null
     });
     if (entry) entries.push(entry);
