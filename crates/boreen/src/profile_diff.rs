@@ -863,6 +863,39 @@ struct RawStdlibStats {
     members: BTreeMap<String, Vec<StdlibMember>>,
 }
 
+fn collect_side_stdlib_stats(
+    graph: &ProfileGraph,
+    index: &SymbolIndex,
+    base: bool,
+    entries: &mut BTreeMap<(String, String, String, Option<u32>), (u64, u64)>,
+) -> (usize, usize) {
+    let mut member_count = 0usize;
+    let mut libraries = BTreeSet::new();
+    for (id, weight) in &graph.nodes {
+        let Some(sym) = index.get(id) else {
+            continue;
+        };
+        let Some(library) = sym.stdlib else {
+            continue;
+        };
+        member_count += 1;
+        libraries.insert(library.key);
+        let key = (
+            library.key.to_string(),
+            sym.qualified_name.clone(),
+            sym.file.clone(),
+            sym.line,
+        );
+        let entry = entries.entry(key).or_insert((0, 0));
+        if base {
+            entry.0 = entry.0.saturating_add(*weight);
+        } else {
+            entry.1 = entry.1.saturating_add(*weight);
+        }
+    }
+    (member_count, libraries.len())
+}
+
 fn collect_raw_stdlib_stats(
     base_graph: &ProfileGraph,
     base_index: &SymbolIndex,
@@ -870,47 +903,10 @@ fn collect_raw_stdlib_stats(
     target_index: &SymbolIndex,
 ) -> RawStdlibStats {
     let mut entries: BTreeMap<(String, String, String, Option<u32>), (u64, u64)> = BTreeMap::new();
-    let mut base_libraries = BTreeSet::new();
-    let mut target_libraries = BTreeSet::new();
-    let mut base_members = 0usize;
-    let mut target_members = 0usize;
-
-    for (id, weight) in &base_graph.nodes {
-        let Some(sym) = base_index.get(id) else {
-            continue;
-        };
-        let Some(library) = sym.stdlib else {
-            continue;
-        };
-        base_members += 1;
-        base_libraries.insert(library.key);
-        let key = (
-            library.key.to_string(),
-            sym.qualified_name.clone(),
-            sym.file.clone(),
-            sym.line,
-        );
-        let entry = entries.entry(key).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(*weight);
-    }
-    for (id, weight) in &target_graph.nodes {
-        let Some(sym) = target_index.get(id) else {
-            continue;
-        };
-        let Some(library) = sym.stdlib else {
-            continue;
-        };
-        target_members += 1;
-        target_libraries.insert(library.key);
-        let key = (
-            library.key.to_string(),
-            sym.qualified_name.clone(),
-            sym.file.clone(),
-            sym.line,
-        );
-        let entry = entries.entry(key).or_insert((0, 0));
-        entry.1 = entry.1.saturating_add(*weight);
-    }
+    let (base_members, base_libraries) =
+        collect_side_stdlib_stats(base_graph, base_index, true, &mut entries);
+    let (target_members, target_libraries) =
+        collect_side_stdlib_stats(target_graph, target_index, false, &mut entries);
 
     let mut members: BTreeMap<String, Vec<StdlibMember>> = BTreeMap::new();
     for ((key, qualified_name, file, line), (weight_base, weight_target)) in entries {
@@ -940,8 +936,8 @@ fn collect_raw_stdlib_stats(
     RawStdlibStats {
         base_members,
         target_members,
-        base_libraries: base_libraries.len(),
-        target_libraries: target_libraries.len(),
+        base_libraries,
+        target_libraries,
         members,
     }
 }

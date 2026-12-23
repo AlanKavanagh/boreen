@@ -270,8 +270,11 @@ mod tests {
             .contains(&synthetic_id.to_string()));
         assert!(collapsed.index.get(synthetic_id).is_some());
         assert_eq!(collapsed.index.len(), 2);
-        assert!(collapsed.index.get(&synthetic_id).unwrap().stdlib == Some(RUST_STD));
-        assert!(raw.len() == 2, "original index retains raw metadata");
+        assert_eq!(
+            collapsed.index.get(&synthetic_id).unwrap().stdlib,
+            Some(RUST_STD)
+        );
+        assert_eq!(raw.len(), 2, "original index retains raw metadata");
     }
 
     #[test]
