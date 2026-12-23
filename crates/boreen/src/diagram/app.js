@@ -21,6 +21,8 @@ const state = {
   topN: initialFilters.topN,
   minEdgeWeight: initialFilters.minEdgeWeight,
   coverageOnly: initialFilters.coverageOnly,
+  nodeKinds: Object.assign({}, initialFilters.nodeKinds),
+  edgeKinds: Object.assign({}, initialFilters.edgeKinds),
   briefCollapsed: false,
   triageCollapsed: false,
   reviewCollapsed: narrowViewport,
@@ -119,6 +121,21 @@ document.getElementById("min-edge").addEventListener("change", function (ev) {
   state.minEdgeWeight = (isFinite(v) && v > 0) ? v : 0;
   syncControls();
   render();
+});
+[
+  ["chk-node-added", "nodeKinds", "added"],
+  ["chk-node-changed", "nodeKinds", "changed"],
+  ["chk-node-removed", "nodeKinds", "removed"],
+  ["chk-edge-added", "edgeKinds", "added"],
+  ["chk-edge-removed", "edgeKinds", "removed"]
+].forEach(function (item) {
+  const input = document.getElementById(item[0]);
+  if (!input) return;
+  input.addEventListener("change", function (ev) {
+    state[item[1]][item[2]] = !!ev.target.checked;
+    syncControls();
+    render();
+  });
 });
 
 const btnResetFilters = document.getElementById("btn-reset-filters");

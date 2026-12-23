@@ -291,7 +291,9 @@ test("defaultFilterState restores model defaults for every defaulted control", (
     materialityPct: 1.0,
     coverageOnly: false,
     minEdgeWeight: 0,
-    topN: 40
+    topN: 40,
+    nodeKinds: { added: true, changed: true, removed: true },
+    edgeKinds: { added: true, removed: true }
   });
   const containerDefaults = C4.defaultFilterState({ hide_tests: false, materiality_pct: 0 }, "container");
   assert.deepEqual(containerDefaults, {
@@ -300,8 +302,13 @@ test("defaultFilterState restores model defaults for every defaulted control", (
     materialityPct: 0,
     coverageOnly: false,
     minEdgeWeight: 0,
-    topN: 0
+    topN: 0,
+    nodeKinds: { added: true, changed: true, removed: true },
+    edgeKinds: { added: true, removed: true }
   });
+  const next = C4.defaultFilterState({ hide_tests: true, materiality_pct: 1.0 }, "symbol");
+  assert.notEqual(next.nodeKinds, symbolDefaults.nodeKinds, "kind maps must be fresh copies for Reset");
+  assert.notEqual(next.edgeKinds, symbolDefaults.edgeKinds, "edge kind maps must be fresh copies for Reset");
 });
 
 test("hiddenTestSummary counts symbol test deltas and largest max-side share ignoring focus", () => {
@@ -352,8 +359,7 @@ test("hiddenTestSummary applies the coverage filter and returns zero when no tes
   assert.equal(none.largestMaxSharePct, 0);
 });
 
-test("filteredSymbolNodes and filteredSymbolEdges drop hidden tests and covered items", () => {
-  const prod = node("sys:cont:comp::prod", "changed", 50, 50, {
+test("filteredSymbolNodes and filteredSymbolEdges drop hidden tests and covered items", () => {  const prod = node("sys:cont:comp::prod", "changed", 50, 50, {
     coverage_target: { status: "partial", covered_lines: 1, total_lines: 2 }
   });
   const coveredProd = node("sys:cont:comp::prod_cov", "changed", 30, 30, {
@@ -386,4 +392,216 @@ test("filteredSymbolNodes and filteredSymbolEdges drop hidden tests and covered 
   const coverageEdges = C4.filteredSymbolEdges(layer, coverage);
   assert.equal(coverageEdges.length, 2);
   assert.ok(coverageEdges.every((e) => e.coverage.status === "uncovered"));
+});
+
+test("change-kind filters hide nodes and edges independently and keep context endpoints", () => {
+  const a = "sys:cont:comp::a";
+  const b = "sys:cont:comp::b";
+  const c = "sys:cont:comp::c";
+  const d = "sys:cont:comp::d";
+  const layer = {
+    layer: "symbol",
+    nodes: [
+      node(a, "added", 20, 20),
+      node(b, "changed", 20, 20),
+      node(c, "removed", 20, 20),
+      node(d, "changed", 20, 20)
+    ],
+    edges_added: [edge(a, b, true, 0, 20)],
+    edges_removed: [edge(c, d, false, 20, 0)]
+  };
+  const state = baseState({
+    materialOnly: false,
+    topN: 0,
+    nodeKinds: { added: true, changed: false, removed: true },
+    edgeKinds: { added: true, removed: true }
+  });
+  const p = C4.partitionLayer(layer, state, ctx);
+  const deltaIds = p.nodes.filter((n) => !n.is_context).map((n) => n.id);
+  assert.deepEqual(deltaIds, [a, c]);
+  assert.equal(p.edges.length, 2, "edge kinds stay independent of node kinds");
+  assert.equal(p.nodes.find((n) => n.id === b).is_context, true);
+  assert.equal(p.counts.materialNodeCount, 2);
+  assert.equal(p.counts.contextNodeCount, 2);
+  assert.deepEqual(C4.filteredSymbolNodes(layer, state).map((n) => n.id), [a, c]);
+
+  const noAddedEdges = C4.partitionLayer(layer, baseState({
+    materialOnly: false,
+    nodeKinds: { added: true, changed: true, removed: true },
+    edgeKinds: { added: false, removed: true }
+  }), ctx);
+  assert.equal(noAddedEdges.edges.length, 1);
+  assert.equal(noAddedEdges.edges[0].added, false);
+  assert.equal(noAddedEdges.counts.materialNodeCount, 4);
+});
+
+test("top-N keeps an enabled edge whose endpoints are hidden by node-kind filters", () => {
+  const top = "sys:cont:comp::top";
+  const top2 = "sys:cont:comp::top2";
+  const hiddenA = "sys:cont:comp::hidden_a";
+  const hiddenB = "sys:cont:comp::hidden_b";
+  const layer = {
+    layer: "symbol",
+    nodes: [
+      node(top, "added", 40, 40),
+      node(top2, "added", 30, 30),
+      node(hiddenA, "changed", 10, 10),
+      node(hiddenB, "changed", 10, 10)
+    ],
+    edges_added: [edge(hiddenA, hiddenB, true, 0, 20)],
+    edges_removed: []
+  };
+  const state = baseState({
+    materialOnly: false,
+    topN: 1,
+    nodeKinds: { added: true, changed: false, removed: true }
+  });
+  const p = C4.partitionLayer(layer, state, ctx);
+  assert.equal(p.topFiltered, true);
+  assert.equal(p.edges.length, 1, "top-N must not drop an edge whose endpoints are only node-kind hidden");
+  assert.equal(p.nodes.find((n) => n.id === hiddenA).is_context, true);
+  assert.equal(p.nodes.find((n) => n.id === hiddenB).is_context, true);
+  assert.equal(p.counts.materialNodeCount, 1);
+  assert.equal(p.counts.contextNodeCount, 2);
+});
+
+test("hiddenLedger reports distinct reasons, largest shares, and reconciling counts", () => {
+  const prodAdded = "sys:cont:comp::prod_added";
+  const prodChanged = "sys:cont:comp::prod_changed";
+  const topRemoved = "sys:cont:comp::top_removed";
+  const testChanged = "sys:cont:comp::test_changed";
+  const layer = {
+    layer: "symbol",
+    nodes: [
+      node(prodAdded, "added", 0, 10),
+      node(prodChanged, "changed", 0, 20),
+      node(topRemoved, "removed", 80, 0),
+      node(testChanged, "changed", 0, 10, { is_test: true })
+    ],
+    edges_added: [],
+    edges_removed: []
+  };
+  const state = baseState({
+    hideTests: true,
+    materialOnly: true,
+    materialityPct: 5,
+    topN: 1,
+    nodeKinds: { added: true, changed: true, removed: true }
+  });
+  const partition = C4.partitionLayer(layer, state, ctx);
+  const ledger = C4.hiddenLedger(layer, state, ctx, { partition });
+  const byReason = new Map(ledger.entries.map((e) => [e.reason, e]));
+  assert.equal(byReason.get("hidden-tests").nodeCount, 1);
+  assert.equal(byReason.get("hidden-tests").largestNodeSharePct.toFixed(2), "1.00");
+  assert.equal(byReason.get("materiality").nodeCount, 2);
+  assert.equal(byReason.get("materiality").largestSharePct.toFixed(2), "2.00");
+  assert.equal(ledger.accounting.rawNodeCount, 4);
+  assert.equal(ledger.accounting.visibleNodeCount, 1);
+  assert.equal(ledger.accounting.hiddenNodeCount, 3);
+  assert.equal(ledger.accounting.reconcileNodes, true);
+  assert.equal(ledger.accounting.reconcileEdges, true);
+  assert.ok(C4.ledgerEntryText(byReason.get("materiality")).includes("Show all deltas"));
+});
+
+test("hiddenLedger reports change-kind entries separately and low-support outside the layer total", () => {
+  const a = "sys:cont:comp::added";
+  const b = "sys:cont:comp::removed";
+  const layer = {
+    layer: "symbol",
+    nodes: [node(a, "added", 20, 20), node(b, "removed", 20, 20)],
+    edges_added: [edge(a, b, true, 0, 20)],
+    edges_removed: [edge(b, a, false, 20, 0)]
+  };
+  const state = baseState({
+    materialOnly: false,
+    nodeKinds: { added: true, changed: true, removed: false },
+    edgeKinds: { added: false, removed: true }
+  });
+  const summary = { ignored: { symbol_nodes_added: 2, symbol_edges_removed: 1 } };
+  const ledger = C4.hiddenLedger(layer, state, ctx, { summary, defaults: { materiality_pct: 1 } });
+  const kinds = ledger.entries.filter((e) => e.reason === "change-kind");
+  assert.equal(kinds.length, 2);
+  assert.ok(kinds.some((e) => e.reasonLabel === "removed nodes" && e.nodeCount === 1));
+  assert.ok(kinds.some((e) => e.reasonLabel === "added edges" && e.edgeCount === 1));
+  const low = ledger.entries.find((e) => e.reason === "low-support");
+  assert.equal(low.informational, true);
+  assert.equal(low.nodeCount, 2);
+  assert.equal(low.edgeCount, 1);
+  assert.equal(low.reveal.action, "rebuild-low-support");
+  assert.ok(C4.ledgerEntryText(low).includes("Min share filter cannot restore"));
+  assert.equal(ledger.accounting.reconcileNodes, true);
+  assert.equal(ledger.accounting.reconcileEdges, true);
+  assert.equal(ledger.accounting.hiddenNodeCount, 1, "low-support is not part of the layer total");
+  assert.equal(ledger.accounting.hiddenEdgeCount, 1, "low-support is not part of the layer total");
+});
+
+test("hiddenLedger keeps hidden-test node accounting aligned with the node-only note", () => {
+  const fixtureCtx = { baseSamples: 53866, targetSamples: 53872 };
+  const nodes = [];
+  nodes.push(node("sys:cont:comp::tests::largest", "changed", 10243, 10137, {
+    is_test: true,
+    qualified_name: "tests::test_stuck_hub_is_force_killed_and_ports_reaped"
+  }));
+  for (let i = 0; i < 91; i++) {
+    nodes.push(node("sys:cont:comp::test_" + i, "changed", 1, 1, { is_test: true }));
+  }
+  nodes.push(node("sys:cont:comp::prod", "changed", 50, 50));
+  const layer = {
+    layer: "symbol",
+    nodes: nodes,
+    edges_added: [edge("sys:cont:comp::prod", "sys:cont:comp::tests::largest", true, 0, 60)],
+    edges_removed: []
+  };
+  const state = baseState({
+    hideTests: true,
+    focus: "sys:other",
+    materialOnly: false,
+    nodeKinds: { added: true, changed: false, removed: true }
+  });
+  const ledger = C4.hiddenLedger(layer, state, fixtureCtx);
+  const entry = ledger.entries.find((e) => e.reason === "hidden-tests");
+  assert.equal(entry.nodeCount, 92);
+  assert.equal(entry.largestNodeSharePct.toFixed(2), "19.02");
+  assert.equal(entry.edgeCount, 1, "touching edges are reported separately");
+  assert.equal(entry.largestMaxSharePct.toFixed(2), "19.02");
+  assert.equal(ledger.accounting.reconcileNodes, true);
+});
+
+test("residual sub-line separates node and edge counts and promotions decrement the residual", () => {
+  const a = "sys:cont:comp::a";
+  const b = "sys:cont:comp::b";
+  const edgeKey = a + "\u0000" + b;
+  const layer = {
+    layer: "symbol",
+    nodes: [node(a, "changed", 1, 1), node(b, "added", 0, 1)],
+    edges_added: [edge(a, b, true, 0, 1)],
+    edges_removed: []
+  };
+  const hidden = C4.partitionLayer(layer, baseState({
+    materialityPct: 50,
+    nodeKinds: { added: true, changed: true, removed: true },
+    edgeKinds: { added: true, removed: true }
+  }), ctx);
+  assert.equal(hidden.residualNodes.length, 1);
+  const r = hidden.residualNodes[0];
+  assert.equal(r.sublabel, "Σ 0.30% · nodes +1 −0 ~1 · edges +1 −0");
+  assert.equal(r.suppressedEdges[0].change, "added");
+  assert.equal(r.suppressedEdges[0].from_label, "sys:cont:comp::a");
+  assert.equal(r.suppressedNodes[0].change, "changed");
+
+  const onePromoted = C4.partitionLayer(layer, baseState({
+    materialityPct: 50,
+    promotedNodes: [a],
+    promotedEdges: []
+  }), ctx);
+  assert.equal(onePromoted.residualNodes.length, 1);
+  assert.equal(onePromoted.residualNodes[0].suppressedNodeCount, 1);
+  assert.equal(onePromoted.residualNodes[0].suppressedEdgeCount, 1);
+
+  const allPromoted = C4.partitionLayer(layer, baseState({
+    materialityPct: 50,
+    promotedNodes: [a, b],
+    promotedEdges: [edgeKey]
+  }), ctx);
+  assert.equal(allPromoted.residualNodes.length, 0);
 });

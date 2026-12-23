@@ -85,3 +85,75 @@ test("nodeSubline keeps symbol file:line and aggregate change mixes without a pr
   };
   assert.equal(C4.nodeSubline(component, "component"), "+2 -1 ~3 symbols");
 });
+
+function symbol(id, qn, extra) {
+  return Object.assign({
+    id: id,
+    qualified_name: qn,
+    label: qn,
+    change: "changed",
+    file: "src/orders.rs",
+    line: 12
+  }, extra || {});
+}
+
+test("readerLabel produces concise human phrases and cleans implementation noise", () => {
+  assert.equal(C4.readerLabel(symbol("s1", "HubTelemetryCollector::collect")), "Collect");
+  assert.equal(C4.readerLabel(symbol("s2", "OrderService::create_order")), "Create order");
+  assert.equal(C4.readerLabel(symbol("s3", "OrderService::create_order::{{closure}}")), "Create order closure");
+  assert.equal(C4.readerLabel(symbol("s4", "<OrderService as Handler>::create_order")), "Create order");
+  assert.equal(C4.readerLabel(symbol("s5", "parseHTTPResponse")), "Parse HTTP response");
+  assert.equal(C4.readerLabel(symbol("s6", "OrderService::operator<<")), "Left shift");
+  assert.equal(C4.readerLabel(symbol("s7", "OrderService::operator()")), "Call");
+  assert.equal(C4.readerLabel(symbol("s8", "lambda$main$0")), "Lambda main 0");
+  assert.equal(C4.readerLabel(symbol("s9", "app_core::wal::WalSubmitter::flush::h5908f579e9f02cae")), "Flush");
+  assert.equal(C4.readerLabel(symbol("s10", "___")), "___", "empty derivation falls back to raw label");
+});
+
+test("readerLabels resolves same-name symbols with stable ordered qualifiers", () => {
+  const a = symbol("sys:c:p::a", "OrderService::create_order", { file: "src/orders.rs", line: 12 });
+  const b = symbol("sys:c:p::b", "BillingService::create_order", { file: "src/billing.rs", line: 20 });
+  const c = symbol("sys:c:p::c", "OrderService::create_order", { file: "src/other.rs", line: 30 });
+  const d = symbol("sys:c:p::d", "BillingService::refund", { file: "src/billing.rs", line: 40 });
+  const labels = C4.readerLabels([a, b, c, d], "symbol");
+  assert.equal(labels.get(a.id), "Create order · orders.rs");
+  assert.equal(labels.get(b.id), "Create order · BillingService");
+  assert.equal(labels.get(c.id), "Create order · other.rs");
+  assert.equal(labels.get(d.id), "Refund");
+
+  const narrowed = C4.readerLabels([a, c], "symbol");
+  assert.equal(narrowed.get(a.id), "Create order · orders.rs", "labels stay stable when filters hide survivors");
+});
+
+test("readerLabels uses location then raw id when owner and stem collide", () => {
+  const a = symbol("sys:c:p::a", "OrderService::create_order", { file: "src/orders.rs", line: 12 });
+  const b = symbol("sys:c:p::b", "OrderService::create_order", { file: "src/orders.rs", line: 99 });
+  const labels = C4.readerLabels([a, b], "symbol");
+  assert.equal(labels.get(a.id), "Create order · orders.rs:12");
+  assert.equal(labels.get(b.id), "Create order · orders.rs:99");
+
+  const c = symbol("sys:c:p::c", "OrderService::create_order", { file: null, line: null });
+  const d = symbol("sys:c:p::d", "OrderService::create_order", { file: null, line: null });
+  const noFiles = C4.readerLabels([c, d], "symbol");
+  assert.equal(noFiles.get(c.id), "Create order · sys:c:p::c");
+  assert.equal(noFiles.get(d.id), "Create order · sys:c:p::d");
+});
+
+test("readerLabels leaves aggregate hierarchy labels unchanged", () => {
+  const labels = C4.readerLabels([
+    { id: "sys:cont:compA", label: "acme/orders/api", change: "changed" },
+    { id: "sys:cont:compB", label: "acme/billing/api", change: "added" }
+  ], "component");
+  assert.equal(labels.get("sys:cont:compA"), "acme/orders/api");
+  assert.equal(labels.get("sys:cont:compB"), "acme/billing/api");
+});
+
+test("nodePrimaryText combines change glyph and resolved reader label", () => {
+  const node = symbol("sys:c:p::a", "OrderService::create_order");
+  const labels = new Map([[node.id, "Create order · OrderService"]]);
+  assert.equal(C4.nodePrimaryText(node, labels, "~"), "~ Create order · OrderService");
+  assert.equal(C4.nodePrimaryText({ kind: "residual", id: "\u0000residual:x", label: "3 minor deltas" }, labels, "~"), "3 minor deltas");
+  const fitted = C4.fitLabel(C4.nodePrimaryText(node, labels, "~"), 23 * 11 * 0.6, { fontSize: 11, factor: 0.6 });
+  assert.ok(fitted.startsWith("~ "));
+  assert.ok(fitted.length <= 23);
+});

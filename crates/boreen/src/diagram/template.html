@@ -40,6 +40,17 @@ __STYLE__
         <option value="0">All</option>
       </select></label>
       <label class="ctl" title="Hide edges with weight below this raw sample count">Min edge weight <input type="number" id="min-edge" min="0" step="1" value="0" aria-label="Minimum edge weight"/></label>
+      <span class="kind-group" role="group" aria-label="Node change kinds">
+        <span class="kind-title">Nodes</span>
+        <label class="ctl"><input type="checkbox" id="chk-node-added"/> Added</label>
+        <label class="ctl"><input type="checkbox" id="chk-node-changed"/> Changed</label>
+        <label class="ctl"><input type="checkbox" id="chk-node-removed"/> Removed</label>
+      </span>
+      <span class="kind-group" role="group" aria-label="Edge change kinds">
+        <span class="kind-title">Edges</span>
+        <label class="ctl"><input type="checkbox" id="chk-edge-added"/> Added</label>
+        <label class="ctl"><input type="checkbox" id="chk-edge-removed"/> Removed</label>
+      </span>
       <button type="button" id="btn-reset-filters" title="Restore model default filters" aria-label="Reset filters">Reset filters</button>
     </div>
   </details>
