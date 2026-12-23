@@ -40,6 +40,7 @@ jobs:
           run_head_sha=$(jq -r '.workflow_run.head_sha // empty' "$event_file")
           head_commit_id=$(jq -r '.workflow_run.head_commit.id // empty' "$event_file")
           event_pr_number=$(jq -r '.workflow_run.pull_requests[0].number // empty' "$event_file")
+          event_base_sha=$(jq -r '.workflow_run.pull_requests[0].base.sha // empty' "$event_file")
           head_repo=$(jq -r '.workflow_run.head_repository.full_name // empty' "$event_file")
           head_branch=$(jq -r '.workflow_run.head_branch // empty' "$event_file")
 
@@ -47,7 +48,7 @@ jobs:
             case "$1" in
               *[!0-9a-f]*) return 1 ;;
             esac
-            [ "${#1}" -eq 40 ]
+            [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
           }
           is_positive_int() {
             case "$1" in
@@ -73,36 +74,23 @@ jobs:
             echo "::error::Profile run $run_id payload has an invalid pull request number" >&2
             exit 1
           fi
+          if [ -n "$event_base_sha" ] && ! is_sha "$event_base_sha"; then
+            echo "::error::Profile run $run_id payload has an invalid pull_requests[0].base.sha" >&2
+            exit 1
+          fi
           if [ -n "$head_commit_id" ] && ! is_sha "$head_commit_id"; then
             echo "::error::Profile run $run_id payload has an invalid head_commit.id" >&2
             exit 1
           fi
 
-          commit_json=$(gh api "repos/$REPO/git/commits/$run_head_sha")
-          parent_count=$(printf '%s' "$commit_json" | jq -r '.parents | length')
-          base_sha=""
-          captured_head_sha=""
           merge_sha=""
-          if [ "$parent_count" -eq 2 ]; then
-            base_sha=$(printf '%s' "$commit_json" | jq -r '.parents[0].sha')
-            captured_head_sha=$(printf '%s' "$commit_json" | jq -r '.parents[1].sha')
-            merge_sha=$run_head_sha
-          elif [ "$parent_count" -eq 1 ]; then
-            if [ -n "$head_commit_id" ]; then
-              captured_head_sha=$head_commit_id
-            else
-              captured_head_sha=$run_head_sha
-            fi
+          if [ -n "$head_commit_id" ]; then
+            captured_head_sha=$head_commit_id
           else
-            echo "::error::Profile run $run_id captured commit $run_head_sha has $parent_count parents; cannot derive captured SHAs" >&2
-            exit 1
+            captured_head_sha=$run_head_sha
           fi
           if ! is_sha "$captured_head_sha"; then
             echo "::error::Profile run $run_id captured head SHA is invalid" >&2
-            exit 1
-          fi
-          if [ -n "$base_sha" ] && ! is_sha "$base_sha"; then
-            echo "::error::Profile run $run_id captured base SHA is invalid" >&2
             exit 1
           fi
 
@@ -141,6 +129,24 @@ jobs:
           fi
           if [ "$base_ref" != "main" ]; then
             skip "PR #$pr_number targets ${base_ref:-unknown}; skipping report."
+          fi
+
+          base_sha=$event_base_sha
+          if [ -z "$base_sha" ]; then
+            base_sha=$(printf '%s' "$pr_json" | jq -r '.base.sha // empty')
+          fi
+          if ! is_sha "$base_sha"; then
+            echo "::error::PR #$pr_number has an invalid base SHA" >&2
+            exit 1
+          fi
+
+          merge_candidate=$(printf '%s' "$pr_json" | jq -r '.merge_commit_sha // empty')
+          if is_sha "$merge_candidate"; then
+            merge_commit_json=$(gh api "repos/$REPO/git/commits/$merge_candidate")
+            if printf '%s' "$merge_commit_json" | jq -e --arg base "$base_sha" --arg head "$captured_head_sha" \
+              '(.parents | length) == 2 and .parents[0].sha == $base and .parents[1].sha == $head' >/dev/null; then
+              merge_sha=$merge_candidate
+            fi
           fi
 
           stale=false
@@ -196,7 +202,7 @@ jobs:
             case "$1" in
               *[!0-9a-f]*) return 1 ;;
             esac
-            [ "${#1}" -eq 40 ]
+            [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
           }
           is_positive_int() {
             case "$1" in
@@ -411,7 +417,7 @@ jobs:
             case "$1" in
               *[!0-9a-f]*) return 1 ;;
             esac
-            [ "${#1}" -eq 40 ]
+            [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
           }
           is_positive_int() {
             case "$1" in

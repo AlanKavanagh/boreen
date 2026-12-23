@@ -54,11 +54,14 @@ The `Bench` workflow runs on pushes to `main` and on manual dispatch. It restore
 ```sh
 shellcheck -s sh install.sh scripts/*.sh
 sh scripts/test-install.sh
+sh scripts/test-profile-report.sh
 ```
 
 `scripts/test-install.sh` exercises the installer against a local loopback server with stub archives. It covers all four targets, latest and pinned versions, custom install directories, `PATH` hints, temporary directory cleanup, checksum failures, missing downloaders, and unsupported platforms. Run `dash scripts/test-install.sh` where `dash` is available to check POSIX shell compatibility.
 
-The CI workflow runs `cargo test --workspace`, ShellCheck, and `sh scripts/test-install.sh`. ShellCheck covers `scripts/build-profile-report.sh` through `scripts/*.sh`.
+`scripts/test-profile-report.sh` extracts the `Resolve PR identity and captured SHAs` step from `.github/workflows/profile-report.yml` and runs it against stub `gh` responses. It covers same-repo payloads, fork lookups, mismatched merge parents, and invalid head SHAs.
+
+The CI workflow runs `cargo test --workspace`, ShellCheck, `sh scripts/test-install.sh`, and `sh scripts/test-profile-report.sh`. ShellCheck covers `scripts/build-profile-report.sh` through `scripts/*.sh`.
 
 ## Verify profile capture and report
 
@@ -91,7 +94,7 @@ The `grep` command must exit non-zero with no matches. Passing a forbidden strin
 
 In GitHub Actions, the `Profile` workflow uploads `profile-main` on `main` pushes and main dispatches, and `profile-pr` on pull requests targeting `main`. Both artifacts contain `profile.pprof` with 90-day retention. A failed capture uploads nothing. A newer pull request capture cancels the superseded run for that pull request. Main pushes and dispatches each get their own concurrency group, so they do not cancel or wait on each other.
 
-`Profile Report` resolves fork pull requests without `pull_requests[0]`. It derives captured base and head SHAs from a two-parent merge commit. A single-parent commit cannot yield an exact base SHA, so the report job fails with a clear error. The context job skips cancelled captures, closed PRs, and PRs that do not target `main` without commenting. A moved PR head records `stale=true` and updates the comment to an unavailable status.
+`Profile Report` resolves same-repo pull requests from `pull_requests[0]`. For fork pull requests without it, the job looks up the open PR by head repository and branch. It accepts 40- or 64-character lowercase commit SHAs. The captured head is `workflow_run.head_commit.id` or `workflow_run.head_sha`. The base SHA comes from `pull_requests[0].base.sha` when present, otherwise from the resolved PR's `base.sha`. The job sets the merge SHA only when the PR's `merge_commit_sha` has exactly the base and captured head as parents. Otherwise it leaves the merge SHA empty, so a moved base does not produce a stale merge SHA. The context job skips cancelled captures, closed PRs, and PRs that do not target `main` without commenting. A moved PR head records `stale=true` and updates the comment to an unavailable status.
 
 The report waits up to 5 minutes for a queued or in-progress matching main baseline run. It fails with the base SHA when a matching run failed, when no run appears after the 30-second grace, or when no unexpired `profile-main` artifact exists. Profiles stage under `.boreen/`. Reports write under `boreen-report/` and upload as `boreen-report-pr-<number>` with 90-day retention.
 
