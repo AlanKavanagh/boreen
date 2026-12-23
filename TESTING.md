@@ -58,7 +58,7 @@ sh scripts/test-install.sh
 
 `scripts/test-install.sh` exercises the installer against a local loopback server with stub archives. It covers all four targets, latest and pinned versions, custom install directories, `PATH` hints, temporary directory cleanup, checksum failures, missing downloaders, and unsupported platforms. Run `dash scripts/test-install.sh` where `dash` is available to check POSIX shell compatibility.
 
-The CI workflow runs `cargo test --workspace`, ShellCheck, and `sh scripts/test-install.sh`. The `scripts/build-profile-report.sh` script also passes `sh -n` and `shellcheck -s sh`.
+The CI workflow runs `cargo test --workspace`, ShellCheck, and `sh scripts/test-install.sh`. ShellCheck covers `scripts/build-profile-report.sh` through `scripts/*.sh`.
 
 ## Verify profile capture and report
 
@@ -69,7 +69,7 @@ CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none \
   cargo run -p boreen --release --example profile_examples -- /tmp/boreen-profile.pprof
 ```
 
-The harness loops the four example report builds with the same inputs and flags as `scripts/build-pages.sh`, prints sample count and elapsed time, writes a gzip pprof file, and parses it back through Boreen's pprof adapter. It fails without writing the file when the capture has fewer than 500 samples or no frame whose file contains `crates/boreen/src/`.
+The harness loops the four example report builds with the same inputs and flags as `scripts/build-pages.sh`. It prints sample count and elapsed time, writes a gzip pprof file, and parses the file with Boreen's pprof adapter. It exits non-zero and writes no file when the capture has fewer than 500 samples or no frame whose file contains `crates/boreen/src/`.
 
 Build a report from two relative profile paths at the repository root:
 
@@ -89,9 +89,13 @@ grep -F -e /home/ -e /Users/ -e "$PWD" \
 
 The `grep` command must exit non-zero with no matches. Passing a forbidden string such as `/Users/` in either provenance argument must fail and remove the output files.
 
-In GitHub Actions, verify the `Profile` workflow uploads `profile-main` on pushes to `main` and manual dispatch on `main`, and `profile-pr` on pull requests targeting `main`. Both artifacts contain `profile.pprof` with 90-day retention; a failed capture uploads nothing. A newer pull request capture cancels the superseded run for that pull request, while main pushes and dispatches each get their own concurrency group and never cancel or wait on one another.
+In GitHub Actions, the `Profile` workflow uploads `profile-main` on `main` pushes and main dispatches, and `profile-pr` on pull requests targeting `main`. Both artifacts contain `profile.pprof` with 90-day retention. A failed capture uploads nothing. A newer pull request capture cancels the superseded run for that pull request. Main pushes and dispatches each get their own concurrency group, so they do not cancel or wait on each other.
 
-Verify `Profile Report` resolves PR identity for fork pull requests without `pull_requests[0]`, derives captured base and head SHAs from a two-parent merge commit, and fails clearly for a single-parent captured commit that cannot yield an exact base SHA. It skips cancelled captures, closed PRs, and PRs not targeting `main` without commenting. On a moved PR head it records `stale=true` and comments unavailable. The report waits up to 5 minutes for a queued or in-progress matching main baseline run, fails clearly naming the base SHA when a matching run failed, no run appears after the 30-second grace, or no unexpired `profile-main` artifact exists for that exact base, stages downloads under `.boreen/`, writes the report under `boreen-report/`, and uploads `boreen-report-pr-<number>` with 90-day retention. The comment job creates or edits one `<!-- boreen-profile-report -->` comment on success and updates the same marker comment to an unavailable status on capture failure, stale head, skipped report, or report failure, naming the captured and current head SHAs and linking the trusted run. Success and provenance text state that both reports compare single sampled captures and are approximate. Dispatch `Profile` on `main` to seed a baseline for the current commit.
+`Profile Report` resolves fork pull requests without `pull_requests[0]`. It derives captured base and head SHAs from a two-parent merge commit. A single-parent commit cannot yield an exact base SHA, so the report job fails with a clear error. The context job skips cancelled captures, closed PRs, and PRs that do not target `main` without commenting. A moved PR head records `stale=true` and updates the comment to an unavailable status.
+
+The report waits up to 5 minutes for a queued or in-progress matching main baseline run. It fails with the base SHA when a matching run failed, when no run appears after the 30-second grace, or when no unexpired `profile-main` artifact exists. Profiles stage under `.boreen/`. Reports write under `boreen-report/` and upload as `boreen-report-pr-<number>` with 90-day retention.
+
+The comment job creates or edits one `<!-- boreen-profile-report -->` comment. On success it links the report run and names the artifact and SHAs. On capture failure, stale head, skipped report, or report failure, it updates the same comment to an unavailable status naming the captured and current head SHAs and linking the trusted run. Success and provenance text state that the reports compare single sampled captures and are approximate. Dispatch `Profile` on `main` to seed a baseline for the current commit.
 
 ## Regenerate example fixtures
 
