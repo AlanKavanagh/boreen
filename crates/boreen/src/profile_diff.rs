@@ -1413,11 +1413,11 @@ mod tests {
         assert!(symbol
             .nodes
             .iter()
-            .any(|n| { n.id == "repo:core:orders::confirm" && n.change == Change::Added }));
+            .any(|n| n.id == "repo:core:orders::confirm" && n.change == Change::Added));
         assert!(symbol
             .nodes
             .iter()
-            .any(|n| { n.id == "repo:core:orders::create_order" && n.change == Change::Changed }));
+            .any(|n| n.id == "repo:core:orders::create_order" && n.change == Change::Changed));
         assert!(symbol.edges_added.iter().any(|e| {
             e.from == "repo:core:orders::create_order" && e.to == "repo:core:orders::confirm"
         }));
