@@ -223,7 +223,7 @@ function renderGraph() {
         role: "button",
         "aria-label": V.metricRowsText(rows) + " · press Enter to select"
       });
-      const hasCov = hasCoverage();
+      const hasCov = hasCoverage() && !!e.coverage;
       const covStatus = V.edgeCoverageStatus(e);
       if (hasCov) g.setAttribute("data-coverage-status", covStatus);
       const hit = svgEl("path", {

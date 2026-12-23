@@ -230,7 +230,7 @@ C4.edgeMetricRows = function (edge, ctx, model, layerNodes) {
   push("Weight and share", C4.edgeWeightLabel(edge, inputs) + " · " +
     C4.weightSummary(ctx, edge.weight_base, edge.weight_target, unit));
   push("Sampling interval", C4.samplingText("edge", layer, model, edge));
-  if (C4.modelHasCoverage(model) || edge.coverage) {
+  if (edge.coverage) {
     const endpoints = C4.edgeEndpointCoverage(edge, map);
     push("Coverage", C4.edgeCoverageText(edge, endpoints.from, endpoints.to));
   }

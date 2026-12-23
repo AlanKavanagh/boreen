@@ -258,6 +258,32 @@ test("edgeMetricRows shows endpoint identities, coverage, and suppression as sep
   assert.ok(rows.every((r) => !String(r.value).includes("suppressed · coverage unknown")));
 });
 
+test("edgeMetricRows omits coverage for structural edges without an edge coverage record", () => {
+  const m = model({ summary: { base_samples: 1000, target_samples: 1000, coverage: {} } });
+  const fromNode = {
+    id: "sys:core:app::run",
+    qualified_name: "run",
+    file: "src/app.rs",
+    coverage_target: { status: "covered", covered_lines: 9, total_lines: 9 }
+  };
+  const toNode = {
+    id: "sys:stdlib:rust_std::rust_std",
+    qualified_name: "rust_std",
+    file: "stdlib/rust_std",
+    stdlib: { key: "rust_std", label: "Rust std" }
+  };
+  const edge = {
+    from: fromNode.id,
+    to: toNode.id,
+    change: "added",
+    added: true,
+    weight_base: 0,
+    weight_target: 25
+  };
+  const rows = C4.edgeMetricRows(edge, { layer: "symbol", baseSamples: 1000, targetSamples: 1000 }, m, [fromNode, toNode]);
+  assert.ok(!rows.some((r) => r.label === "Coverage"));
+});
+
 test("edgeMetricRows marks unknown endpoint coverage in a separate coverage row", () => {
   const m = model({ summary: { base_samples: 1000, target_samples: 1000, coverage: {} } });
   const fromNode = { id: "sys:cont:comp::from", file: "src/from.rs" };

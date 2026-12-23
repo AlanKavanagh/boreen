@@ -1184,7 +1184,7 @@ function renderDetails() {
         btn.appendChild(document.createTextNode(" "));
         btn.appendChild(htmlEl("span", "Suppressed", "badge suppressed"));
       }
-      if (hasCoverage() || e.coverage) {
+      if (e.coverage) {
         const endpoints = V.edgeEndpointCoverage(e, currentLayer().nodes);
         btn.appendChild(document.createTextNode(" "));
         btn.appendChild(htmlEl("span", "Coverage: " + V.edgeCoverageText(e, endpoints.from, endpoints.to), "muted"));
