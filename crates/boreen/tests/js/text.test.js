@@ -64,6 +64,33 @@ test("placeCard stays valid when the card is larger than a small pane", () => {
   assert.ok(pos.x <= 200 && pos.y <= 100);
 });
 
+test("nodeSubline shows collapsed symbol count for stdlib symbol nodes", () => {
+  const one = {
+    id: "sys:stdlib:rust_std::rust_std",
+    kind: "stdlib",
+    file: "stdlib/rust_std",
+    descendants: [],
+    stdlib: { key: "rust_std", label: "Rust std", members: [{ qualified_name: "std::fs::read" }] }
+  };
+  assert.equal(C4.nodeSubline(one, "symbol"), "1 std symbol");
+  const many = Object.assign({}, one, {
+    stdlib: {
+      key: "rust_std",
+      label: "Rust std",
+      members: [{ qualified_name: "a" }, { qualified_name: "b" }, { qualified_name: "c" }]
+    }
+  });
+  assert.equal(C4.nodeSubline(many, "symbol"), "3 std symbols");
+  const component = {
+    id: "sys:stdlib:rust_std",
+    kind: "stdlib",
+    file: "stdlib/rust_std",
+    descendants: [{ change: "added" }, { change: "changed" }],
+    stdlib: { key: "rust_std", label: "Rust std" }
+  };
+  assert.equal(C4.nodeSubline(component, "component"), "+1 -0 ~1 symbols");
+});
+
 test("nodeSubline keeps symbol file:line and aggregate change mixes without a prefix", () => {
   const symbol = {
     id: "sys:cont:comp::fn",

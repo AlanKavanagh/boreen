@@ -169,6 +169,17 @@ C4.nodeMetricRows = function (node, ctx, model) {
   push("Identity", identity);
   if (node.id && node.id !== identity) push("ID", node.id);
 
+  if (node.stdlib) {
+    push("Status", node.change + (node.is_test ? " · test/bench" : ""));
+    push("Hierarchy path", c4Path(node));
+    push("Stdlib", node.stdlib.label || node.stdlib.key || "");
+    const memberCount = (node.stdlib.members || []).length;
+    if (memberCount > 0) push("Collapsed std symbols", C4.fmtInt(memberCount));
+    push("Weight and share", C4.weightSummary(ctx, node.weight_base, node.weight_target, unit));
+    push("Sampling interval", C4.samplingText("node", layer, model, node));
+    return rows;
+  }
+
   if (node.is_context || node.change === "context") {
     push("Status", "context");
     push("Hierarchy path", c4Path(node));

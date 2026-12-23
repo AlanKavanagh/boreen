@@ -330,6 +330,10 @@ C4.sourceLocation = function (node) {
 C4.nodeSubline = function (node, layer) {
   if (!node) return "";
   if (node.kind === "residual") return node.sublabel || "";
+  if (layer === "symbol" && node.stdlib) {
+    const count = (node.stdlib.members || []).length;
+    return count + (count === 1 ? " std symbol" : " std symbols");
+  }
   const desc = node.descendants || [];
   if (layer === "symbol" || (!desc.length && node.file)) {
     return C4.sourceLocation(node);

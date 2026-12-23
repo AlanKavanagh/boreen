@@ -151,6 +151,63 @@ test("nodeMetricRows gives structured weight, sampling, coverage, and risk rows"
   assert.ok(byLabel.get("Risk").startsWith("1.00 · 1 production change"));
 });
 
+test("nodeMetricRows renders stdlib rows and omits coverage, source, kind, signature, and risk", () => {
+  const m = model({
+    inputs: { base_format: "folded" },
+    summary: { base_samples: 100, target_samples: 100, coverage: {} }
+  });
+  const node = {
+    id: "sys:stdlib:rust_std::rust_std",
+    label: "rust_std",
+    qualified_name: "rust_std",
+    change: "added",
+    system: "sys",
+    container: "stdlib",
+    component: "rust_std",
+    file: "stdlib/rust_std",
+    line: null,
+    kind: "stdlib",
+    signature: null,
+    is_test: false,
+    weight_base: 0,
+    weight_target: 10,
+    coverage_target: { status: "covered", covered_lines: 1, total_lines: 1 },
+    risk: { score: 1, production_changes: 1, test_changes: 0, modifier: 1.0 },
+    stdlib: {
+      key: "rust_std",
+      label: "Rust std",
+      members: [
+        { qualified_name: "std::fs::read", file: "library/std/src/fs.rs", line: 3, weight_base: 0, weight_target: 10 },
+        { qualified_name: "std::fs::write", file: "library/std/src/fs.rs", line: 9, weight_base: 0, weight_target: 2 }
+      ]
+    }
+  };
+  const rows = C4.nodeMetricRows(node, { layer: "symbol", baseSamples: 100, targetSamples: 100 }, m);
+  const byLabel = new Map(rows.map((r) => [r.label, r.value]));
+  assert.equal(byLabel.get("Identity"), "rust_std");
+  assert.equal(byLabel.get("ID"), node.id);
+  assert.equal(byLabel.get("Status"), "added");
+  assert.equal(byLabel.get("Hierarchy path"), "sys / stdlib / rust_std");
+  assert.equal(byLabel.get("Stdlib"), "Rust std");
+  assert.equal(byLabel.get("Collapsed std symbols"), "2");
+  assert.ok(byLabel.get("Weight and share").includes("+10 samples"));
+  assert.ok(byLabel.get("Sampling interval").length > 0);
+  for (const omitted of ["Kind", "Signature", "Source", "Coverage", "Risk"]) {
+    assert.ok(!byLabel.has(omitted), "unexpected row " + omitted);
+  }
+
+  const aggregate = Object.assign({}, node, {
+    id: "sys:stdlib:rust_std",
+    qualified_name: null,
+    label: "sys/stdlib/rust_std",
+    stdlib: { key: "rust_std", label: "Rust std" }
+  });
+  const aggRows = C4.nodeMetricRows(aggregate, { layer: "component", baseSamples: 100, targetSamples: 100 }, m);
+  const aggLabels = aggRows.map((r) => r.label);
+  assert.ok(aggLabels.includes("Stdlib"));
+  assert.ok(!aggLabels.includes("Collapsed std symbols"));
+});
+
 test("edgeMetricRows shows endpoint identities, coverage, and suppression as separate rows", () => {
   const m = model({
     inputs: { base_format: "folded" },

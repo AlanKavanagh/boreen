@@ -1029,3 +1029,84 @@ fn metadata_cpuprofile_maps_lcov_without_ctags() {
     assert_eq!(helper["coverage_target"]["covered_lines"], 1);
     assert_eq!(helper["coverage_target"]["total_lines"], 1);
 }
+
+#[test]
+fn speedscope_stdlib_frames_collapse_into_synthetic_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = r#"{"shared":{"frames":[{"name":"app::run","file":"src/app.rs","line":1}]},
+      "profiles":[{"type":"sampled","unit":"none","samples":[[0]],"weights":[5]}]}"#;
+    let target = r#"{"shared":{"frames":[
+        {"name":"app::run","file":"src/app.rs","line":1},
+        {"name":"std::fs::read","file":"/toolchain/lib/rustlib/src/rust/library/std/src/fs.rs","line":10}
+      ]},"profiles":[{"type":"sampled","unit":"none","samples":[[0,1]],"weights":[5]}]}"#;
+    std::fs::write(dir.path().join("base.speedscope.json"), base).unwrap();
+    std::fs::write(dir.path().join("target.speedscope.json"), target).unwrap();
+
+    let json_path = dir.path().join("stdlib.json");
+    let html_path = dir.path().join("stdlib.html");
+    let out = run_no_path(
+        dir.path(),
+        &[
+            "diff",
+            "base.speedscope.json",
+            "target.speedscope.json",
+            "--system-name",
+            "acme",
+            "--json",
+            json_path.to_str().unwrap(),
+            "--html",
+            html_path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let model: Value = serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    let symbol_nodes = model["layers"]["symbol"]["nodes"].as_array().unwrap();
+    let synth_id = "acme:stdlib:rust_std::rust_std";
+    let synth = symbol_nodes
+        .iter()
+        .find(|n| n["id"] == synth_id)
+        .expect("synthetic rust_std symbol node");
+    assert_eq!(synth["qualified_name"], "rust_std");
+    assert_eq!(synth["label"], "rust_std");
+    assert_eq!(synth["kind"], "stdlib");
+    assert_eq!(synth["file"], "stdlib/rust_std");
+    assert_eq!(synth["weight_target"], 5);
+    assert!(synth.get("risk").is_none());
+    assert_eq!(synth["stdlib"]["key"], "rust_std");
+    assert_eq!(synth["stdlib"]["label"], "Rust std");
+    let members = synth["stdlib"]["members"].as_array().unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0]["qualified_name"], "std::fs::read");
+    assert_eq!(members[0]["file"], "fs.rs");
+    assert_eq!(members[0]["weight_base"], 0);
+    assert_eq!(members[0]["weight_target"], 5);
+
+    assert!(!symbol_nodes
+        .iter()
+        .any(|n| n["id"] == "acme:core:fs::std__fs__read"));
+    assert!(!symbol_nodes
+        .iter()
+        .any(|n| n["qualified_name"] == "std::fs::read"));
+
+    let summary = &model["summary"]["stdlib"];
+    assert_eq!(summary["base_members"], 0);
+    assert_eq!(summary["target_members"], 1);
+    assert_eq!(summary["base_libraries"], 0);
+    assert_eq!(summary["target_libraries"], 1);
+    assert_eq!(summary["base_collapsed_symbols"], 1);
+    assert_eq!(summary["target_collapsed_symbols"], 2);
+    assert_eq!(summary["base_collapsed_edges"], 0);
+    assert_eq!(summary["target_collapsed_edges"], 1);
+
+    let html = std::fs::read_to_string(&html_path).unwrap();
+    assert!(html.contains("Collapsed std symbols"));
+    assert!(html.contains("node.stdlib"));
+    assert!(html.contains("functions collapse per library"));
+    assert!(html.contains("Stdlib: base"));
+    assert!(html.contains("\"stdlib\":{\"key\":\"rust_std\""));
+}

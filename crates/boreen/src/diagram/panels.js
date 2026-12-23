@@ -273,6 +273,7 @@ function fileGroups(nodes) {
   const c = modelCtx();
   const groups = new Map();
   for (const n of nodes) {
+    if (n.stdlib) continue;
     const file = n.file || "(no ctags file)";
     let g = groups.get(file);
     if (!g) {
@@ -738,6 +739,9 @@ function provenanceCaveat() {
     parts.push("Resolved profile frames: base " + V.fmtInt(s.base_resolved_frames || 0) + "/" + V.fmtInt(s.base_frames || 0) +
       ", target " + V.fmtInt(s.target_resolved_frames || 0) + "/" + V.fmtInt(s.target_frames || 0) + ".");
   }
+  if (s.stdlib) {
+    parts.push("Standard library (Rust std, core, alloc, proc_macro) functions collapse per library into one synthetic symbol before graph aggregation; raw member symbols stay listed on the symbol node.");
+  }
   if (inputs.base_capture) parts.push("Base capture: " + inputs.base_capture);
   if (inputs.target_capture) parts.push("Target capture: " + inputs.target_capture);
   if (hasCoverage()) {
@@ -987,6 +991,18 @@ function renderDetails() {
       "Target: " + V.fmtInt(s.target_stacks || 0) + " stack(s), " + V.fmtInt(s.target_samples || 0) +
       " " + unit + ", " + V.fmtInt(s.target_frames || 0) + " frames resolved " + V.fmtInt(s.target_resolved_frames || 0) +
       ", " + V.fmtInt(s.target_symbols || 0) + " symbols, " + V.fmtInt(s.target_edges || 0) + " edges."));
+    if (s.stdlib) {
+      const st = s.stdlib;
+      el.appendChild(htmlEl("p",
+        "Stdlib: base " + V.fmtInt(st.base_members || 0) + " members in " +
+        V.fmtInt(st.base_libraries || 0) + " libraries, collapsed graph " +
+        V.fmtInt(st.base_collapsed_symbols || 0) + " symbols / " +
+        V.fmtInt(st.base_collapsed_edges || 0) + " edges; target " +
+        V.fmtInt(st.target_members || 0) + " members in " +
+        V.fmtInt(st.target_libraries || 0) + " libraries, collapsed graph " +
+        V.fmtInt(st.target_collapsed_symbols || 0) + " symbols / " +
+        V.fmtInt(st.target_collapsed_edges || 0) + " edges."));
+    }
     const filteredNodes = V.filteredSymbolNodes(symbolLayer(), state);
     const filteredEdges = V.filteredSymbolEdges(symbolLayer(), state);
     const symAdded = filteredNodes.filter(function (n) { return n.change === "added"; }).length;
@@ -1099,6 +1115,25 @@ function renderDetails() {
     el.appendChild(htmlEl("p", "Context endpoint added for an edge delta (not itself a node delta at this layer).", "muted"));
   }
   renderMetricRows(el, V.nodeMetricRows(node, layerCtx(), model));
+
+  const stdlibMembers = (node.stdlib && node.stdlib.members) || [];
+  if (stdlibMembers.length) {
+    el.appendChild(htmlEl("h3", "Collapsed std symbols (" + stdlibMembers.length + ")"));
+    const ul = htmlEl("ul");
+    const c = modelCtx();
+    const unit = V.weightUnit(model.inputs);
+    for (const member of stdlibMembers.slice(0, 25)) {
+      const li = htmlEl("li");
+      li.appendChild(htmlEl("code", member.qualified_name));
+      const loc = member.file ? ": " + member.file + (member.line ? ":" + member.line : "") : "";
+      li.appendChild(htmlEl("span", loc + " · " + V.weightSummary(c, member.weight_base, member.weight_target, unit), "muted"));
+      ul.appendChild(li);
+    }
+    el.appendChild(ul);
+    if (stdlibMembers.length > 25) {
+      el.appendChild(htmlEl("p", (stdlibMembers.length - 25) + " more", "muted"));
+    }
+  }
 
   const descendants = (node.descendants || []).filter(function (desc) {
     if (state.hideTests && desc.is_test) return false;

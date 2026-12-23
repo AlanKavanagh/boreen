@@ -115,6 +115,7 @@ C4View.passesCoverageFilter = function (status, coverageOnly) {
 
 C4View.riskForNode = function (node) {
   if (!node) return null;
+  if (node.stdlib) return null;
   if (node.kind === "residual" || node.is_context || node.change === "context") return null;
   return node.risk || null;
 };

@@ -327,7 +327,7 @@ function renderGraph() {
     g.appendChild(svgEl("rect", rectAttrs));
     const glyph = isResidual ? "" : changeGlyph(n.change);
     const rawPrimary = V.nodePrimaryText(n, primaryLabels, glyph);
-    const covReserve = hasCoverage() && !isResidual ? 48 : 0;
+    const covReserve = hasCoverage() && !isResidual && !n.stdlib ? 48 : 0;
     const t1 = svgEl("text", {
       x: 10, y: 24, "font-size": 11, "font-weight": 650,
       "class": "node-label", "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
@@ -354,7 +354,7 @@ function renderGraph() {
       t3.textContent = riskText;
       g.appendChild(t3);
     }
-    if (hasCoverage() && !isResidual) {
+    if (hasCoverage() && !isResidual && !n.stdlib) {
       const nodeCov = V.primaryCoverage(n);
       const status = nodeCov && nodeCov.status ? nodeCov.status : "unknown";
       const covColors = coverageColors(status);
