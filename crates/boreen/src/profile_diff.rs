@@ -1319,10 +1319,18 @@ pub fn build_diagram_model_from_resolved(
                     } else {
                         Vec::new()
                     };
-                    StdlibNodeInfo {
-                        key: library.key.to_string(),
-                        label: library.label.to_string(),
-                        members,
+                    if matches!(layer, Layer::Symbol | Layer::Component) {
+                        StdlibNodeInfo {
+                            key: library.key.to_string(),
+                            label: library.label.to_string(),
+                            members,
+                        }
+                    } else {
+                        StdlibNodeInfo {
+                            key: "stdlib".to_string(),
+                            label: "Standard library".to_string(),
+                            members,
+                        }
                     }
                 })
             } else {
@@ -2369,7 +2377,7 @@ end_of_record
             tag_line("confirm", "src/app.rs", None, 40),
             tag_line("read", "library/std/src/fs.rs", Some("std::fs"), 1),
             tag_line("write", "library/std/src/fs.rs", Some("std::fs"), 50),
-            tag_line("fmt_write", "library/core/src/fmt.rs", Some("core::fmt"), 1),
+            tag_line("write", "library/core/src/fmt.rs", Some("core::fmt"), 1),
         ])
     }
 
@@ -2499,7 +2507,8 @@ end_of_record
             .find(|n| n.id == "repo:stdlib")
             .expect("stdlib container node");
         let container_info = container.stdlib.as_ref().expect("container stdlib info");
-        assert_eq!(container_info.label, "Rust std");
+        assert_eq!(container_info.key, "stdlib");
+        assert_eq!(container_info.label, "Standard library");
         assert!(container_info.members.is_empty());
     }
 
@@ -2545,6 +2554,7 @@ end_of_record
                 stack(&["app_entry"], 90),
                 stack(&["confirm"], 10),
                 stack(&["app_entry", "std::fs::read"], 10),
+                stack(&["app_entry", "core::fmt::write"], 10),
             ],
             &idx,
             None,
@@ -2586,7 +2596,11 @@ end_of_record
         assert_eq!(container.risk, None);
         assert!(container.coverage_target.is_none());
         assert!(container.descendants.is_empty());
-        assert!(container.stdlib.is_some());
+        assert_eq!(
+            container.stdlib.as_ref().unwrap().label,
+            "Standard library",
+            "container aggregates multiple std libraries"
+        );
 
         let system = m.layers[&Layer::System]
             .nodes
