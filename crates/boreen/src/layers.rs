@@ -1,4 +1,5 @@
 use crate::ctags_input::CtagsTag;
+use crate::stdlib::{classify_parts, StdlibLibrary};
 use crate::util::{normalize_path, sanitize_segment};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -74,6 +75,7 @@ pub struct C4Symbol {
     pub kind: Option<String>,
     pub signature: Option<String>,
     pub is_test: bool,
+    pub stdlib: Option<StdlibLibrary>,
 }
 
 impl C4Symbol {
@@ -221,6 +223,7 @@ pub fn derive_symbol_with_context(tag: &CtagsTag, context: &LayerContext) -> C4S
     let symbol_segment = sanitize_segment(&qualified_name);
     let id = format!("{component_id}::{symbol_segment}");
     let is_test = is_test_symbol(&file, scope.as_deref());
+    let stdlib = classify_parts(Some(&qualified_name), Some(&file));
 
     C4Symbol {
         id,
@@ -236,6 +239,7 @@ pub fn derive_symbol_with_context(tag: &CtagsTag, context: &LayerContext) -> C4S
         kind: tag.kind.clone(),
         signature: tag.signature.clone(),
         is_test,
+        stdlib,
     }
 }
 
@@ -301,14 +305,17 @@ impl SymbolIndex {
         // If the same qualified symbol ID appears in multiple files (for example
         // platform-specific impls of the same type), suffix each ID with its file
         // so both symbols remain addressable and can be disambiguated by path.
-        let mut grouped: BTreeMap<String, BTreeMap<String, C4Symbol>> = BTreeMap::new();
+        let mut grouped: BTreeMap<String, BTreeMap<(String, Option<&'static str>), C4Symbol>> =
+            BTreeMap::new();
         for sym in symbols {
             let base_id = sym.id.clone();
             let file = sym.file.clone();
+            let stdkey = sym.stdlib.map(|library| library.key);
             let files = grouped.entry(base_id).or_default();
-            match files.get(&file) {
+            let identity = (file, stdkey);
+            match files.get(&identity) {
                 None => {
-                    files.insert(file, sym);
+                    files.insert(identity, sym);
                 }
                 Some(existing) => {
                     let existing_key = (
@@ -324,7 +331,7 @@ impl SymbolIndex {
                         sym.signature.as_deref().unwrap_or(""),
                     );
                     if new_key < existing_key {
-                        files.insert(file, sym);
+                        files.insert(identity, sym);
                     }
                 }
             }
@@ -336,8 +343,13 @@ impl SymbolIndex {
                 let sym = files.into_values().next().unwrap();
                 by_id.insert(base_id, sym);
             } else {
-                for (file, mut sym) in files {
-                    sym.id = format!("{base_id}@{}", sanitize_segment(&file));
+                for ((file, stdkey), mut sym) in files {
+                    sym.id = match stdkey {
+                        Some(key) => {
+                            format!("{base_id}@{}@stdlib_{}", sanitize_segment(&file), key)
+                        }
+                        None => format!("{base_id}@{}", sanitize_segment(&file)),
+                    };
                     by_id.insert(sym.id.clone(), sym);
                 }
             }

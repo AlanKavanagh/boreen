@@ -4,6 +4,7 @@ use crate::layers::{
     derive_symbol_with_context, is_test_symbol, C4Symbol, LayerContext, SymbolIndex,
 };
 use crate::profile_input::ResolvedSample;
+use crate::stdlib::{classify_frame, classify_parts, StdlibLibrary};
 use crate::util::{clean_adapter_file, sanitize_segment};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -17,7 +18,13 @@ pub struct ResolvedCapture {
     pub ctags_used: bool,
 }
 
-type FrameKey = (String, Option<String>, Option<String>, Option<String>);
+type FrameKey = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<StdlibLibrary>,
+);
 
 fn relativize_file(file: &str, repo_abs: Option<&Path>) -> Option<String> {
     let cleaned = clean_adapter_file(file)?;
@@ -131,6 +138,29 @@ fn match_candidates<'a>(
     (count, found)
 }
 
+fn match_symbol_candidates<'a>(
+    candidates: Option<&[&'a C4Symbol]>,
+    file: Option<&str>,
+    stdlib: Option<StdlibLibrary>,
+) -> (usize, Option<&'a C4Symbol>) {
+    let Some(candidates) = candidates else {
+        return (0, None);
+    };
+    let mut count = 0usize;
+    let mut found = None;
+    for sym in candidates {
+        if file.is_none_or(|f| sym.file == f) && sym.stdlib == stdlib {
+            count += 1;
+            if count == 1 {
+                found = Some(*sym);
+            } else {
+                return (2, None);
+            }
+        }
+    }
+    (count, found)
+}
+
 fn unique_ctags_match<'a>(frame: &Frame, lookup: &SymbolLookup<'a>) -> Option<&'a C4Symbol> {
     let file = frame.file.as_deref();
     let qualified: Option<Cow<'_, str>> = match frame.qualified_name.as_deref() {
@@ -201,7 +231,11 @@ fn merge_missing_fields(frame: &mut Frame, ctag: &C4Symbol) -> bool {
     changed
 }
 
-fn derive_symbol_from_frame(frame: &Frame, context: &LayerContext) -> C4Symbol {
+fn derive_symbol_from_frame(
+    frame: &Frame,
+    context: &LayerContext,
+    raw_stdlib: Option<StdlibLibrary>,
+) -> C4Symbol {
     if let Some(file) = &frame.file {
         let tag = CtagsTag {
             name: frame.name.clone(),
@@ -221,6 +255,7 @@ fn derive_symbol_from_frame(frame: &Frame, context: &LayerContext) -> C4Symbol {
         if let Some(is_test) = frame.is_test {
             sym.is_test = is_test;
         }
+        sym.stdlib = raw_stdlib.or(sym.stdlib);
         return sym;
     }
 
@@ -248,6 +283,7 @@ fn derive_symbol_from_frame(frame: &Frame, context: &LayerContext) -> C4Symbol {
             },
         )
     });
+    let stdlib = raw_stdlib.or_else(|| classify_parts(Some(&qualified_name), None));
     C4Symbol {
         id,
         component_id,
@@ -262,10 +298,15 @@ fn derive_symbol_from_frame(frame: &Frame, context: &LayerContext) -> C4Symbol {
         kind: frame.kind.clone(),
         signature: frame.signature.clone(),
         is_test,
+        stdlib,
     }
 }
 
-fn find_symbol_id(lookup: &SymbolLookup, frame: &Frame) -> Option<String> {
+fn find_symbol_id(
+    lookup: &SymbolLookup,
+    frame: &Frame,
+    stdlib: Option<StdlibLibrary>,
+) -> Option<String> {
     let file = frame.file.as_deref();
     let candidates = if let Some(qualified) = frame.qualified_name.as_deref() {
         lookup.by_qualified.get(qualified).map(Vec::as_slice)
@@ -278,7 +319,7 @@ fn find_symbol_id(lookup: &SymbolLookup, frame: &Frame) -> Option<String> {
     } else {
         lookup.name_candidates(frame.name.as_str())
     };
-    let (count, found) = match_candidates(candidates, file);
+    let (count, found) = match_symbol_candidates(candidates, file, stdlib);
     if count == 1 {
         return found.map(|sym| sym.id.clone());
     }
@@ -286,7 +327,7 @@ fn find_symbol_id(lookup: &SymbolLookup, frame: &Frame) -> Option<String> {
         return None;
     }
     let fallback = lookup.name_candidates(frame.name.as_str());
-    let (count, found) = match_candidates(fallback, file);
+    let (count, found) = match_symbol_candidates(fallback, file, stdlib);
     if count == 1 {
         return found.map(|sym| sym.id.clone());
     }
@@ -299,6 +340,11 @@ pub fn resolve_capture(
     repo: Option<&Path>,
     ctags_tags: Option<&[CtagsTag]>,
 ) -> ResolvedCapture {
+    let raw_stdlib: Vec<Vec<Option<StdlibLibrary>>> = capture
+        .samples
+        .iter()
+        .map(|sample| sample.frames.iter().map(classify_frame).collect())
+        .collect();
     normalize_frames(&mut capture, repo);
 
     let ctags_symbols: Vec<C4Symbol> = ctags_tags
@@ -316,34 +362,46 @@ pub fn resolve_capture(
     let mut ctags_used = false;
 
     let mut effective: Vec<Frame> = Vec::new();
+    let mut effective_stdlib: Vec<Option<StdlibLibrary>> = Vec::new();
     let mut effective_indices: HashMap<FrameKey, usize> = HashMap::new();
     let mut ctags_lookup: Option<SymbolLookup> = None;
     let mut frame_effective: Vec<Option<Vec<Option<usize>>>> =
         Vec::with_capacity(capture.samples.len());
-    for sample in &capture.samples {
+    for (sample, sample_stdlib) in capture.samples.iter().zip(raw_stdlib.iter()) {
         let mut per_frame: Option<Vec<Option<usize>>> = None;
         for (frame_idx, frame) in sample.frames.iter().enumerate() {
+            let raw_lib = sample_stdlib.get(frame_idx).copied().flatten();
             if frame.needs_ctags() {
-                if let Some(entries) = per_frame.as_mut() {
-                    entries.push(None);
+                let std_without_ctags = raw_lib.is_some()
+                    && ctags_index
+                        .as_ref()
+                        .is_none_or(|index| index.resolve_frame(&frame.name).is_none());
+                if !std_without_ctags {
+                    if let Some(entries) = per_frame.as_mut() {
+                        entries.push(None);
+                    }
+                    continue;
                 }
-                continue;
             }
             let entries = per_frame.get_or_insert_with(|| vec![None; frame_idx]);
-            let key = frame.identity();
+            let (name, qualified_name, scope, file) = frame.identity();
+            let key = (name, qualified_name, scope, file, raw_lib);
             let idx = if let Some(&idx) = effective_indices.get(&key) {
                 idx
             } else {
-                let lookup =
-                    ctags_lookup.get_or_insert_with(|| SymbolLookup::build(ctags_symbols.iter()));
                 let mut merged = frame.clone();
-                if let Some(matched) = unique_ctags_match(&merged, lookup) {
-                    if merge_missing_fields(&mut merged, matched) {
-                        ctags_used = true;
+                if raw_lib.is_none() && !frame.needs_ctags() {
+                    let lookup = ctags_lookup
+                        .get_or_insert_with(|| SymbolLookup::build(ctags_symbols.iter()));
+                    if let Some(matched) = unique_ctags_match(&merged, lookup) {
+                        if merge_missing_fields(&mut merged, matched) {
+                            ctags_used = true;
+                        }
                     }
                 }
                 let idx = effective.len();
                 effective.push(merged);
+                effective_stdlib.push(raw_lib);
                 effective_indices.insert(key, idx);
                 idx
             };
@@ -354,7 +412,8 @@ pub fn resolve_capture(
 
     let adapter_symbols: Vec<C4Symbol> = effective
         .iter()
-        .map(|frame| derive_symbol_from_frame(frame, context))
+        .zip(effective_stdlib.iter())
+        .map(|(frame, raw_lib)| derive_symbol_from_frame(frame, context, *raw_lib))
         .collect();
     let extra_ctags: Vec<C4Symbol> = {
         let adapter_keys: HashSet<(&str, &str)> = adapter_symbols
@@ -376,7 +435,8 @@ pub fn resolve_capture(
         let index_lookup = SymbolLookup::build(index.symbols());
         effective
             .iter()
-            .map(|frame| find_symbol_id(&index_lookup, frame))
+            .zip(effective_stdlib.iter())
+            .map(|(frame, raw_lib)| find_symbol_id(&index_lookup, frame, *raw_lib))
             .collect()
     };
 
@@ -593,6 +653,92 @@ mod tests {
         assert!(resolved.samples[0].symbol_ids.is_empty());
         assert_eq!(resolved.samples[0].frame_count, 1);
         assert!(!resolved.ctags_used);
+    }
+
+    #[test]
+    fn raw_stdlib_classification_survives_path_normalization() {
+        let ctx = LayerContext::default();
+        let cap = capture(vec![frame(
+            "read",
+            Some("/toolchain/lib/rustlib/src/rust/library/std/src/fs.rs"),
+            None,
+        )]);
+        let resolved = resolve_capture(cap, &ctx, None, None);
+        assert_eq!(resolved.samples[0].symbol_ids.len(), 1);
+        let sym = resolved
+            .index
+            .get(&resolved.samples[0].symbol_ids[0])
+            .unwrap();
+        assert_eq!(sym.file, "fs.rs");
+        assert_eq!(sym.stdlib, Some(crate::stdlib::RUST_STD));
+    }
+
+    #[test]
+    fn basename_collision_between_stdlib_and_project_does_not_merge() {
+        let ctx = LayerContext::default();
+        let cap = capture(vec![
+            frame(
+                "read",
+                Some("/toolchain/lib/rustlib/src/rust/library/std/src/fs.rs"),
+                None,
+            ),
+            frame("read", Some("/repo/src/fs.rs"), None),
+        ]);
+        let resolved = resolve_capture(cap, &ctx, None, None);
+        assert_eq!(resolved.samples[0].symbol_ids.len(), 2);
+        let std_id = &resolved.samples[0].symbol_ids[0];
+        let project_id = &resolved.samples[0].symbol_ids[1];
+        assert_ne!(std_id, project_id);
+        let std_sym = resolved.index.get(std_id).unwrap();
+        let project_sym = resolved.index.get(project_id).unwrap();
+        assert_eq!(std_sym.stdlib, Some(crate::stdlib::RUST_STD));
+        assert_eq!(project_sym.stdlib, None);
+        assert_eq!(std_sym.file, "fs.rs");
+        assert_eq!(project_sym.file, "fs.rs");
+    }
+
+    #[test]
+    fn folded_stdlib_name_resolves_without_ctags() {
+        let ctx = LayerContext::default();
+        let cap = Capture {
+            format: "folded",
+            samples: vec![CaptureSample {
+                frames: vec![Frame::named("std::fs::read")],
+                weight: 3,
+            }],
+        };
+        let resolved = resolve_capture(cap, &ctx, None, None);
+        assert!(!resolved.ctags_used);
+        assert_eq!(resolved.samples[0].symbol_ids.len(), 1);
+        let sym = resolved
+            .index
+            .get(&resolved.samples[0].symbol_ids[0])
+            .unwrap();
+        assert_eq!(sym.qualified_name, "std::fs::read");
+        assert_eq!(sym.stdlib, Some(crate::stdlib::RUST_STD));
+    }
+
+    #[test]
+    fn folded_stdlib_name_prefers_ctags_project_match() {
+        let ctx = LayerContext::default();
+        let tags = [tag("read", "src/project.rs", 12, Some("fs"))];
+        let cap = Capture {
+            format: "folded",
+            samples: vec![CaptureSample {
+                frames: vec![Frame::named("std::fs::read")],
+                weight: 4,
+            }],
+        };
+        let resolved = resolve_capture(cap, &ctx, None, Some(&tags));
+        assert!(resolved.ctags_used);
+        assert_eq!(resolved.samples[0].symbol_ids.len(), 1);
+        let sym = resolved
+            .index
+            .get(&resolved.samples[0].symbol_ids[0])
+            .unwrap();
+        assert_eq!(sym.file, "src/project.rs");
+        assert_eq!(sym.qualified_name, "fs::read");
+        assert_eq!(sym.stdlib, None);
     }
 
     #[test]
