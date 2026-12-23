@@ -91,7 +91,8 @@ function renderEmptyState(data) {
     });
     actions.appendChild(clearBtn);
     resetBtn();
-  } else if (state.hideTests || state.coverageOnly || state.minEdgeWeight > 0 || state.topN > 0) {
+  } else if (state.hideTests || state.coverageOnly || state.minEdgeWeight > 0 || state.topN > 0 ||
+      (state.fileFilter && state.fileFilter.length)) {
     emptyText.textContent = "No changes match the current filters.";
     resetBtn();
   } else {
@@ -148,6 +149,7 @@ function renderGraph() {
 
   const pane = paneSize();
   const layoutKey = state.layer + "\u0000" + state.focus + "\u0000" +
+    (state.fileFilter || []).join("\u0000") + "\u0000" +
     data.nodes.map(function (n) { return n.id; }).join("\u0000") + "\u0000" +
     data.edges.length + "\u0000" + data.edges.map(function (e) { return e.from + ">" + e.to; }).join("\u0000");
   const layoutChanged = state.lastLayoutKey !== layoutKey;

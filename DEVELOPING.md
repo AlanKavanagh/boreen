@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Rust stable and Cargo.
-- Node 20 or later on `PATH` for the diagram JavaScript tests. See [TESTING.md](TESTING.md).
+- Node 24 or later on `PATH` for the diagram JavaScript tests. See [TESTING.md](TESTING.md).
 - Universal Ctags to resolve folded and `perf-script` captures or to auto-generate ctags. On macOS, run `brew install universal-ctags`. Boreen does not accept `/usr/bin/ctags`, which is BSD ctags.
 - POSIX `sh`, `curl` or `wget`, and ShellCheck for the scripts.
 

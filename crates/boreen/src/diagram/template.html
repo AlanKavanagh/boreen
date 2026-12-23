@@ -21,6 +21,7 @@ __STYLE__
   <button id="btn-toggle-review" type="button" title="Collapse or expand the review rail" aria-label="Toggle review rail" aria-expanded="true">Review</button>
   <button id="btn-toggle-details" type="button" title="Collapse or expand the details panel" aria-label="Toggle details panel" aria-expanded="true">Details</button>
   <span id="focus-chip"></span>
+  <span id="file-chip"></span>
   <span id="sample-chip" class="chip sample-chip"></span>
 </header>
 <div id="filterbar">
@@ -56,7 +57,11 @@ __STYLE__
   </details>
 </div>
 <main>
-  <aside id="review-rail" aria-label="Review brief and triage">
+  <aside id="review-rail" aria-label="Files worth opening, review brief, and triage">
+    <section id="files">
+      <div class="panel-head"><button type="button" class="panel-toggle" id="btn-toggle-files" aria-expanded="true" aria-label="Collapse files worth opening" title="Collapse files worth opening">▾</button><h2>Files worth opening</h2><span class="note" id="files-note"></span></div>
+      <ul id="files-list"></ul>
+    </section>
     <section id="brief">
       <div class="panel-head"><button type="button" class="panel-toggle" id="btn-toggle-brief" aria-expanded="true" aria-label="Collapse 30-second PR brief" title="Collapse 30-second PR brief">▾</button><h2>30-second PR brief</h2><span class="note" id="brief-note"></span></div>
       <ul id="brief-list"></ul>

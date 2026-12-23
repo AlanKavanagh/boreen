@@ -148,10 +148,14 @@ mod tests {
         assert!(html.contains("id=\"boreen-profile-diff\""));
         assert!(html.contains("id=\"graph\""));
         assert!(html.contains("id=\"details\""));
+        assert!(html.contains("id=\"files\""));
+        assert!(html.contains("id=\"files-list\""));
         assert!(html.contains("id=\"brief\""));
         assert!(html.contains("id=\"triage\""));
+        assert!(html.contains("id=\"btn-toggle-files\""));
         assert!(html.contains("id=\"btn-toggle-brief\""));
         assert!(html.contains("id=\"btn-toggle-triage\""));
+        assert!(html.contains("id=\"file-chip\""));
         assert!(html.contains("id=\"btn-toggle-details\""));
         assert!(html.contains("id=\"btn-toggle-review\""));
         assert!(html.contains("id=\"review-rail\""));
@@ -468,6 +472,10 @@ mod tests {
         assert!(html.contains("C4.ledgerEntryText"));
         assert!(html.contains("C4.nodeKindEnabled"));
         assert!(html.contains("C4.edgeKindEnabled"));
+        assert!(html.contains("C4.nodeFileKey"));
+        assert!(html.contains("Show only these files"));
+        assert!(html.contains("Clear file filter"));
+        assert!(html.contains("file-filter"));
         assert!(html.contains("Show tests"));
         assert!(html.contains("Show all changes"));
         assert!(html.contains("hidden-ledger"));

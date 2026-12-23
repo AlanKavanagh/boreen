@@ -164,18 +164,25 @@ The report is one self-contained offline HTML file with inline CSS, JavaScript, 
 
 ### Layout
 
-At 1100 px wide and above, the report uses three regions. A collapsible left review rail capped at 300 px holds the brief and triage. The central graph takes the remaining height. A right inspector docked at 340 px has a collapse control. The toolbar `Review` and `Details` buttons collapse the rail and inspector.
+At 1100 px wide and above, the report uses three regions. A collapsible left review rail capped at 300 px holds Files worth opening, the brief, and triage. The central graph takes the remaining height. A right inspector docked at 340 px has a collapse control. The toolbar `Review` and `Details` buttons collapse the rail and inspector.
 
 Below 1100 px the layout stacks or collapses without horizontal scroll, the header wraps, and the rail and inspector start collapsed. Version and long provenance move from the header into overview metadata. The header keeps a compact sample-count chip and view controls.
+
+### Files worth opening
+
+The review rail opens with the Files worth opening section, collapsible with the ▾ toggle:
+
+- The top two or three files from observed symbol deltas. Each shows its shift count and summed absolute share move. Clicking a file selects and promotes the strongest symbol shift in that file. Boreen skips synthetic stdlib files.
+- A `Show only these files` shortcut filters the graph to symbol-layer nodes in those files and edges whose endpoints are both in those files. It switches to the symbol layer when needed and clears focus, selection, and promotions. The shortcut reads `Clear file filter` while the filter matches the listed files.
+- An active file filter shows a header chip with a clear control and a `File filter` entry in the hidden-delta ledger with a `Clear file filter` action. The filter clears on Reset filters, layer switches, or Escape. Selecting an item outside the filtered files also clears it.
 
 ### 30-second PR brief
 
 The review rail holds the brief, collapsible with the ▾ toggle:
 
 - A runtime topology sentence for the symbol layer. It names material symbol shifts by change kind, newly hot and removed material edges, and active filters.
-- A `Hidden from view` ledger with one entry per active reason that hides symbol-layer deltas. Each entry gives distinct hidden node and edge counts, the largest hidden max-side share when known, and a reveal action. Reasons are the coverage filter, hidden tests, node and edge change kinds, materiality residue, and build-time low-support gating. The brief ledger uses the same symbol-layer basis as its own counts. It leaves focus, Top nodes, and Min edge weight to the status bar. Low-support entries say to rebuild `boreen diff` with a lower `--min-share`. They also note that the report's Min share filter cannot restore those deltas. The hidden-test entry keeps the node-only hidden test count and largest share, and reports touching edges separately.
+- A `Hidden from view` ledger with one entry per active reason that hides symbol-layer deltas. Each entry gives distinct hidden node and edge counts, the largest hidden max-side share when known, and a reveal action. Reasons are the coverage filter, hidden tests, node and edge change kinds, materiality residue, and build-time low-support gating. The brief ledger uses the same symbol-layer basis as its own counts. It leaves focus, file filter, Top nodes, and Min edge weight to the status bar. Low-support entries say to rebuild `boreen diff` with a lower `--min-share`. They also note that the report's Min share filter cannot restore those deltas. The hidden-test entry keeps the node-only hidden test count and largest share, and reports touching edges separately.
 - The top three normalized share moves, with raw deltas and approximate 95% sampling bounds when applicable.
-- The top two or three files worth opening. Each is clickable and selects and promotes the strongest symbol shift in that file. Synthetic stdlib files are skipped.
 - Coverage covered and total lines plus uncovered and partial symbol counts when coverage is present. Hidden tests are excluded.
 
 The status bar reports the current layer's visible and context delta counts and a compact summary of the same hidden-delta ledger for the active layer and all active filters.
@@ -212,7 +219,7 @@ The rail also holds the triage tables, collapsible with the ▾ toggle:
   - **Node change kinds and Edge change kinds.** Independent toggles for `Added`, `Changed`, and `Removed` nodes and `Added` and `Removed` edges. Every kind starts enabled. Node and edge filtering is independent. Hiding a node kind does not hide an allowed edge, and endpoints of visible edges appear as context nodes when their node delta is hidden. Disabling a kind hides matching deltas even when promoted, and re-enabling restores the promotion. The settings persist across layer switches and drill-down. Each hidden kind gets its own ledger entry. Edges currently classify only as added or removed, so no changed-edge toggle is shown.
   - **Top nodes.** At the symbol layer this defaults to 40 by normalized share delta and incident weight. `All` shows everything. Endpoints of drawn material edges, promoted items, the selected node, and residual nodes stay past the cap. The cap drops edges only when both endpoints are material nodes excluded by the cap. An enabled edge whose endpoints are hidden by node-kind filters stays visible with context endpoints.
   - **Min edge weight.** Hides material edges below a raw weight threshold. It runs before Top nodes and affects the incident weight used for ranking.
-- **Reset filters** restores every model-defaulted control. Hide tests/benches returns to `defaults.hide_tests`. Material only returns to `defaults.materiality_pct > 0`. Min share returns to `defaults.materiality_pct`. Coverage filter is off, Min edge weight is 0, focus is empty, Top nodes returns to 40 at the symbol layer or All otherwise, and every node and edge change kind returns to enabled. It clears promotions, selection, and view state. When tests are hidden and explain an empty graph, the empty state also offers a `Show tests` action.
+- **Reset filters** restores every model-defaulted control. Hide tests/benches returns to `defaults.hide_tests`. Material only returns to `defaults.materiality_pct > 0`. Min share returns to `defaults.materiality_pct`. Coverage filter is off, Min edge weight is 0, focus and the file filter are clear, Top nodes returns to 40 at the symbol layer or All otherwise, and every node and edge change kind returns to enabled. It clears promotions, selection, and view state. When tests are hidden and explain an empty graph, the empty state also offers a `Show tests` action.
 
 ### Inspector
 

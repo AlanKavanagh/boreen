@@ -29,20 +29,20 @@ button.active { background: #0f172a; color: #ffffff; border-color: #0f172a; }
 main { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; width: 100%; }
 #review-rail { flex: 0 0 auto; width: 100%; min-width: 0; display: flex; flex-direction: column; background: #ffffff; border-bottom: 1px solid #e2e8f0; }
 body.review-collapsed #review-rail { display: none; }
-#brief, #triage { flex: 0 0 auto; background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 9px 14px; overflow: visible; min-width: 0; }
+#files, #brief, #triage { flex: 0 0 auto; background: #ffffff; border-bottom: 1px solid #e2e8f0; padding: 9px 14px; overflow: visible; min-width: 0; }
 #triage { border-bottom: none; }
-#brief.collapsed, #triage.collapsed { padding-bottom: 6px; }
-#brief.collapsed #brief-list, #triage.collapsed #triage-body { display: none; }
+#files.collapsed, #brief.collapsed, #triage.collapsed { padding-bottom: 6px; }
+#files.collapsed #files-list, #brief.collapsed #brief-list, #triage.collapsed #triage-body { display: none; }
 .panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
 .panel-head h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #475569; margin: 0; }
 .panel-head .note { font-size: 12px; color: #64748b; overflow-wrap: anywhere; }
 .panel-toggle { padding: 0; width: 28px; height: 28px; min-height: 28px; font-size: 13px; line-height: 1; border-radius: 4px; color: #475569; }
-#brief-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-#brief-list li { margin: 2px 0; }
-#brief-list code, .link-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0 4px; border-radius: 4px; color: #0f172a; }
+#files-list, #brief-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#files-list li, #brief-list li { margin: 2px 0; }
+#files-list code, #brief-list code, .link-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 0 4px; border-radius: 4px; color: #0f172a; }
 .link-code { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .link-code:hover { background: #e2e8f0; }
-#brief-list button.link-code { font-weight: inherit; line-height: inherit; }
+#files-list button.link-code, #brief-list button.link-code { font-weight: inherit; line-height: inherit; }
 .triage-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .triage-block { min-width: 0; }
 .triage-block h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #64748b; margin: 3px 0 5px; }
@@ -122,7 +122,7 @@ svg text { user-select: none; }
   .chip { max-width: 70vw; }
   #filterbar { padding: 8px 10px; gap: 8px 12px; }
   .ctl input[type="search"] { width: 130px; }
-  #brief, #triage { padding: 8px 12px; }
+  #files, #brief, #triage { padding: 8px 12px; }
   #details { max-height: 44vh; }
   #status { max-width: calc(100% - 24px); font-size: 11.5px; }
 }
