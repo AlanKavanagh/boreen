@@ -5,7 +5,8 @@ use crate::layers::{
 };
 use crate::profile_input::ResolvedSample;
 use crate::util::{clean_adapter_file, sanitize_segment};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -70,57 +71,103 @@ fn last_scope_segment(scope: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn unique_ctags_match<'a>(frame: &Frame, symbols: &'a [C4Symbol]) -> Option<&'a C4Symbol> {
-    let file_ok = |sym: &C4Symbol| frame.file.as_deref().is_none_or(|f| sym.file == f);
-    let qualified = frame.qualified_name.clone().or_else(|| {
-        frame
+struct SymbolLookup<'a> {
+    by_qualified: HashMap<&'a str, Vec<&'a C4Symbol>>,
+    by_scope: HashMap<&'a str, HashMap<&'a str, Vec<&'a C4Symbol>>>,
+    by_name: HashMap<&'a str, Vec<&'a C4Symbol>>,
+}
+
+impl<'a> SymbolLookup<'a> {
+    fn build(symbols: impl Iterator<Item = &'a C4Symbol>) -> Self {
+        let mut by_qualified: HashMap<&str, Vec<&C4Symbol>> = HashMap::new();
+        let mut by_scope: HashMap<&str, HashMap<&str, Vec<&C4Symbol>>> = HashMap::new();
+        let mut by_name: HashMap<&str, Vec<&C4Symbol>> = HashMap::new();
+        for sym in symbols {
+            by_qualified
+                .entry(sym.qualified_name.as_str())
+                .or_default()
+                .push(sym);
+            if let Some(scope) = sym.scope.as_deref() {
+                by_scope
+                    .entry(scope)
+                    .or_default()
+                    .entry(sym.name.as_str())
+                    .or_default()
+                    .push(sym);
+            }
+            by_name.entry(sym.name.as_str()).or_default().push(sym);
+        }
+        Self {
+            by_qualified,
+            by_scope,
+            by_name,
+        }
+    }
+
+    fn name_candidates(&self, name: &str) -> Option<&[&'a C4Symbol]> {
+        self.by_name.get(name).map(Vec::as_slice)
+    }
+}
+
+fn match_candidates<'a>(
+    candidates: Option<&[&'a C4Symbol]>,
+    file: Option<&str>,
+) -> (usize, Option<&'a C4Symbol>) {
+    let Some(candidates) = candidates else {
+        return (0, None);
+    };
+    let mut count = 0usize;
+    let mut found = None;
+    for sym in candidates {
+        if file.is_none_or(|f| sym.file == f) {
+            count += 1;
+            if count == 1 {
+                found = Some(*sym);
+            } else {
+                return (2, None);
+            }
+        }
+    }
+    (count, found)
+}
+
+fn unique_ctags_match<'a>(frame: &Frame, lookup: &SymbolLookup<'a>) -> Option<&'a C4Symbol> {
+    let file = frame.file.as_deref();
+    let qualified: Option<Cow<'_, str>> = match frame.qualified_name.as_deref() {
+        Some(qualified) => Some(Cow::Borrowed(qualified)),
+        None => frame
             .scope
             .as_ref()
-            .map(|scope| format!("{scope}::{}", frame.name))
-    });
+            .map(|scope| Cow::Owned(format!("{scope}::{}", frame.name))),
+    };
     if let Some(key) = &qualified {
-        let mut matches: Vec<&C4Symbol> = symbols
-            .iter()
-            .filter(|sym| sym.qualified_name == *key && file_ok(sym))
-            .collect();
-        if matches.len() == 1 {
-            return matches.pop();
+        let candidates = lookup.by_qualified.get(key.as_ref()).map(Vec::as_slice);
+        let (count, found) = match_candidates(candidates, file);
+        if count == 1 {
+            return found;
         }
-        if matches.len() > 1 {
+        if count > 1 {
             return None;
         }
     }
-    if let Some(scope) = &frame.scope {
-        let mut matches: Vec<&C4Symbol> = symbols
-            .iter()
-            .filter(|sym| {
-                sym.scope.as_deref() == Some(scope.as_str())
-                    && sym.name == frame.name
-                    && file_ok(sym)
-            })
-            .collect();
-        if matches.len() == 1 {
-            return matches.pop();
+    if let Some(scope) = frame.scope.as_deref() {
+        let candidates = lookup
+            .by_scope
+            .get(scope)
+            .and_then(|names| names.get(frame.name.as_str()))
+            .map(Vec::as_slice);
+        let (count, found) = match_candidates(candidates, file);
+        if count == 1 {
+            return found;
         }
-        if matches.len() > 1 {
+        if count > 1 {
             return None;
         }
     }
-    let by_name: Vec<&C4Symbol> = symbols
-        .iter()
-        .filter(|sym| sym.name == frame.name && file_ok(sym))
-        .collect();
-    if by_name.len() == 1 {
-        return by_name.into_iter().next();
-    }
-    if by_name.is_empty() && frame.file.is_none() {
-        let global: Vec<&C4Symbol> = symbols
-            .iter()
-            .filter(|sym| sym.name == frame.name)
-            .collect();
-        if global.len() == 1 {
-            return global.into_iter().next();
-        }
+    let candidates = lookup.name_candidates(frame.name.as_str());
+    let (count, found) = match_candidates(candidates, file);
+    if count == 1 {
+        return found;
     }
     None
 }
@@ -218,32 +265,30 @@ fn derive_symbol_from_frame(frame: &Frame, context: &LayerContext) -> C4Symbol {
     }
 }
 
-fn find_symbol_id(index: &SymbolIndex, frame: &Frame) -> Option<String> {
-    let matches = |sym: &&C4Symbol| {
-        let name_ok = if let Some(qualified) = &frame.qualified_name {
-            sym.qualified_name == *qualified
-        } else if let Some(scope) = &frame.scope {
-            sym.scope.as_deref() == Some(scope.as_str()) && sym.name == frame.name
-        } else {
-            sym.name == frame.name
-        };
-        let file_ok = frame.file.as_deref().is_none_or(|file| sym.file == file);
-        name_ok && file_ok
+fn find_symbol_id(lookup: &SymbolLookup, frame: &Frame) -> Option<String> {
+    let file = frame.file.as_deref();
+    let candidates = if let Some(qualified) = frame.qualified_name.as_deref() {
+        lookup.by_qualified.get(qualified).map(Vec::as_slice)
+    } else if let Some(scope) = frame.scope.as_deref() {
+        lookup
+            .by_scope
+            .get(scope)
+            .and_then(|names| names.get(frame.name.as_str()))
+            .map(Vec::as_slice)
+    } else {
+        lookup.name_candidates(frame.name.as_str())
     };
-    let candidates: Vec<&C4Symbol> = index.symbols().filter(matches).collect();
-    if candidates.len() == 1 {
-        return Some(candidates[0].id.clone());
+    let (count, found) = match_candidates(candidates, file);
+    if count == 1 {
+        return found.map(|sym| sym.id.clone());
     }
-    if candidates.is_empty() {
-        let fallback: Vec<&C4Symbol> = index
-            .symbols()
-            .filter(|sym| {
-                sym.name == frame.name && frame.file.as_deref().is_none_or(|file| sym.file == file)
-            })
-            .collect();
-        if fallback.len() == 1 {
-            return Some(fallback[0].id.clone());
-        }
+    if count > 1 {
+        return None;
+    }
+    let fallback = lookup.name_candidates(frame.name.as_str());
+    let (count, found) = match_candidates(fallback, file);
+    if count == 1 {
+        return found.map(|sym| sym.id.clone());
     }
     None
 }
@@ -270,62 +315,89 @@ pub fn resolve_capture(
     };
     let mut ctags_used = false;
 
-    let mut effective: BTreeMap<FrameKey, Frame> = BTreeMap::new();
+    let mut effective: Vec<Frame> = Vec::new();
+    let mut effective_indices: HashMap<FrameKey, usize> = HashMap::new();
+    let mut ctags_lookup: Option<SymbolLookup> = None;
+    let mut frame_effective: Vec<Option<Vec<Option<usize>>>> =
+        Vec::with_capacity(capture.samples.len());
     for sample in &capture.samples {
-        for frame in &sample.frames {
+        let mut per_frame: Option<Vec<Option<usize>>> = None;
+        for (frame_idx, frame) in sample.frames.iter().enumerate() {
             if frame.needs_ctags() {
-                continue;
-            }
-            let key = frame.identity();
-            if effective.contains_key(&key) {
-                continue;
-            }
-            let mut merged = frame.clone();
-            if let Some(matched) = unique_ctags_match(&merged, &ctags_symbols) {
-                if merge_missing_fields(&mut merged, matched) {
-                    ctags_used = true;
+                if let Some(entries) = per_frame.as_mut() {
+                    entries.push(None);
                 }
+                continue;
             }
-            effective.insert(key, merged);
+            let entries = per_frame.get_or_insert_with(|| vec![None; frame_idx]);
+            let key = frame.identity();
+            let idx = if let Some(&idx) = effective_indices.get(&key) {
+                idx
+            } else {
+                let lookup =
+                    ctags_lookup.get_or_insert_with(|| SymbolLookup::build(ctags_symbols.iter()));
+                let mut merged = frame.clone();
+                if let Some(matched) = unique_ctags_match(&merged, lookup) {
+                    if merge_missing_fields(&mut merged, matched) {
+                        ctags_used = true;
+                    }
+                }
+                let idx = effective.len();
+                effective.push(merged);
+                effective_indices.insert(key, idx);
+                idx
+            };
+            entries.push(Some(idx));
         }
+        frame_effective.push(per_frame);
     }
 
     let adapter_symbols: Vec<C4Symbol> = effective
-        .values()
+        .iter()
         .map(|frame| derive_symbol_from_frame(frame, context))
         .collect();
-    let mut combined_symbols = adapter_symbols.clone();
-    for ctag in &ctags_symbols {
-        let duplicate = adapter_symbols
+    let extra_ctags: Vec<C4Symbol> = {
+        let adapter_keys: HashSet<(&str, &str)> = adapter_symbols
             .iter()
-            .any(|adapter| adapter.id == ctag.id && adapter.file == ctag.file);
-        if !duplicate {
-            combined_symbols.push(ctag.clone());
-        }
-    }
+            .map(|sym| (sym.id.as_str(), sym.file.as_str()))
+            .collect();
+        ctags_symbols
+            .iter()
+            .filter(|ctag| !adapter_keys.contains(&(ctag.id.as_str(), ctag.file.as_str())))
+            .cloned()
+            .collect()
+    };
+    let mut combined_symbols = adapter_symbols;
+    combined_symbols.extend(extra_ctags);
     let index = SymbolIndex::from_symbols(combined_symbols);
-
-    let effective_ids: BTreeMap<FrameKey, String> = effective
-        .iter()
-        .filter_map(|(key, frame)| find_symbol_id(&index, frame).map(|id| (key.clone(), id)))
-        .collect();
+    let effective_ids: Vec<Option<String>> = if effective.is_empty() {
+        Vec::new()
+    } else {
+        let index_lookup = SymbolLookup::build(index.symbols());
+        effective
+            .iter()
+            .map(|frame| find_symbol_id(&index_lookup, frame))
+            .collect()
+    };
 
     let mut samples = Vec::with_capacity(capture.samples.len());
-    for sample in &capture.samples {
+    for (sample, per_frame) in capture.samples.iter().zip(frame_effective) {
         let frame_count = sample.frames.len();
         let mut symbol_ids = Vec::new();
-        for frame in &sample.frames {
-            let id = if frame.needs_ctags() {
-                let found = ctags_index
-                    .as_ref()
-                    .and_then(|idx| idx.resolve_frame(&frame.name))
-                    .map(|sym| sym.id.clone());
-                if found.is_some() {
-                    ctags_used = true;
+        for (frame_idx, frame) in sample.frames.iter().enumerate() {
+            let effective_idx = per_frame.as_ref().and_then(|entries| entries[frame_idx]);
+            let id = match effective_idx {
+                Some(idx) => effective_ids[idx].clone(),
+                None => {
+                    let found = ctags_index
+                        .as_ref()
+                        .and_then(|idx| idx.resolve_frame(&frame.name))
+                        .map(|sym| sym.id.clone());
+                    if found.is_some() {
+                        ctags_used = true;
+                    }
+                    found
                 }
-                found
-            } else {
-                effective_ids.get(&frame.identity()).cloned()
             };
             if let Some(id) = id {
                 symbol_ids.push(id);

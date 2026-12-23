@@ -1,6 +1,7 @@
 use crate::util::Side;
 use anyhow::{bail, Result};
-use serde_json::Value;
+use serde::de::IgnoredAny;
+use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CtagsTag {
@@ -10,6 +11,56 @@ pub struct CtagsTag {
     pub kind: Option<String>,
     pub scope: Option<String>,
     pub signature: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, bound(deserialize = "'de: 'a"))]
+enum RawStr<'a> {
+    Str(&'a str),
+    Other(IgnoredAny),
+}
+
+impl RawStr<'_> {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            RawStr::Str(value) => Some(*value),
+            RawStr::Other(_) => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, bound(deserialize = "'de: 'a"))]
+enum RawKind<'a> {
+    Str(&'a str),
+    Num(serde_json::Number),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawU64 {
+    Num(u64),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(bound(deserialize = "'de: 'a"))]
+struct RawTag<'a> {
+    #[serde(rename = "_type", default)]
+    tag_type: Option<RawStr<'a>>,
+    #[serde(default)]
+    name: Option<RawStr<'a>>,
+    #[serde(default)]
+    path: Option<RawStr<'a>>,
+    #[serde(default)]
+    line: Option<RawU64>,
+    #[serde(default)]
+    kind: Option<RawKind<'a>>,
+    #[serde(default)]
+    scope: Option<RawStr<'a>>,
+    #[serde(default)]
+    signature: Option<RawStr<'a>>,
 }
 
 /// Parse Universal Ctags JSON output (one tag object per line).
@@ -22,49 +73,54 @@ pub fn parse_ctags_json(text: &str, side: Side) -> Result<Vec<CtagsTag>> {
         if line.is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_str(line).map_err(|e| {
-            anyhow::anyhow!("{side} ctags line {line_no}: invalid JSON: {e}")
-        })?;
-        let Some(obj) = value.as_object() else {
-            bail!("{side} ctags line {line_no}: expected a JSON object");
-        };
-        if let Some(tag_type) = obj.get("_type").and_then(|v| v.as_str()) {
+        if !line.starts_with('{') {
+            match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(_) => bail!("{side} ctags line {line_no}: expected a JSON object"),
+                Err(e) => bail!("{side} ctags line {line_no}: invalid JSON: {e}"),
+            }
+        }
+        let tag: RawTag = serde_json::from_str(line)
+            .map_err(|e| anyhow::anyhow!("{side} ctags line {line_no}: invalid JSON: {e}"))?;
+        if let Some(tag_type) = tag.tag_type.as_ref().and_then(RawStr::as_str) {
             if tag_type != "tag" {
                 continue;
             }
         }
-        let name = obj
-            .get("name")
-            .and_then(|v| v.as_str())
+        let name = tag
+            .name
+            .as_ref()
+            .and_then(RawStr::as_str)
             .map(str::trim)
             .unwrap_or("");
-        let path = obj
-            .get("path")
-            .and_then(|v| v.as_str())
+        let path = tag
+            .path
+            .as_ref()
+            .and_then(RawStr::as_str)
             .map(str::trim)
             .unwrap_or("");
         if name.is_empty() || path.is_empty() {
             continue;
         }
-        let line = obj
-            .get("line")
-            .and_then(|v| v.as_u64())
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|n| *n > 0);
-        let kind = obj.get("kind").and_then(|v| match v {
-            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-            Value::Number(n) => Some(n.to_string()),
+        let line = match tag.line {
+            Some(RawU64::Num(n)) => u32::try_from(n).ok().filter(|n| *n > 0),
             _ => None,
-        });
-        let scope = obj
-            .get("scope")
-            .and_then(|v| v.as_str())
+        };
+        let kind = match tag.kind.as_ref() {
+            Some(RawKind::Str(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            Some(RawKind::Num(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        let scope = tag
+            .scope
+            .as_ref()
+            .and_then(RawStr::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let signature = obj
-            .get("signature")
-            .and_then(|v| v.as_str())
+        let signature = tag
+            .signature
+            .as_ref()
+            .and_then(RawStr::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);

@@ -2,7 +2,7 @@ use crate::coverage_input::CoverageReport;
 use crate::layers::{C4Symbol, Layer, SymbolIndex};
 use crate::profile_input::{ResolvedSample, StackSample};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -288,8 +288,8 @@ pub fn build_profile_graph(stacks: &[StackSample], index: &SymbolIndex) -> Profi
 }
 
 pub fn build_profile_graph_resolved(samples: &[ResolvedSample]) -> ProfileGraph {
-    let mut nodes: BTreeMap<String, u64> = BTreeMap::new();
-    let mut edges: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut node_weights: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut edge_weights: BTreeMap<(&str, &str), u64> = BTreeMap::new();
 
     let mut total_samples = 0u64;
     let mut frames_total = 0usize;
@@ -297,62 +297,68 @@ pub fn build_profile_graph_resolved(samples: &[ResolvedSample]) -> ProfileGraph 
     for sample in samples {
         total_samples = total_samples.saturating_add(sample.weight);
         frames_total += sample.frame_count;
-        let mut collapsed: Vec<String> = Vec::new();
+        let mut collapsed: Vec<&str> = Vec::with_capacity(sample.symbol_ids.len());
         for id in &sample.symbol_ids {
             frames_resolved += 1;
-            if collapsed.last() != Some(id) {
-                collapsed.push(id.clone());
+            if collapsed.last().copied() != Some(id.as_str()) {
+                collapsed.push(id.as_str());
             }
         }
         if collapsed.is_empty() {
             continue;
         }
 
-        let unique_nodes: BTreeSet<&String> = collapsed.iter().collect();
+        let unique_nodes: BTreeSet<&str> = collapsed.iter().copied().collect();
         for id in unique_nodes {
-            let entry = nodes.entry(id.clone()).or_insert(0);
+            let entry = node_weights.entry(id).or_insert(0);
             *entry = entry.saturating_add(sample.weight);
         }
 
-        let mut unique_edges: BTreeSet<(&String, &String)> = BTreeSet::new();
+        let mut unique_edges: BTreeSet<(&str, &str)> = BTreeSet::new();
         for pair in collapsed.windows(2) {
             if pair[0] != pair[1] {
-                unique_edges.insert((&pair[0], &pair[1]));
+                unique_edges.insert((pair[0], pair[1]));
             }
         }
-        for (from, to) in unique_edges {
-            let entry = edges.entry((from.clone(), to.clone())).or_insert(0);
+        for pair in unique_edges {
+            let entry = edge_weights.entry(pair).or_insert(0);
             *entry = entry.saturating_add(sample.weight);
         }
     }
 
     ProfileGraph {
-        nodes,
-        edges,
+        nodes: node_weights
+            .into_iter()
+            .map(|(id, weight)| (id.to_string(), weight))
+            .collect(),
+        edges: edge_weights
+            .into_iter()
+            .map(|((from, to), weight)| ((from.to_string(), to.to_string()), weight))
+            .collect(),
         total_samples,
         frames_total,
         frames_resolved,
     }
 }
 
-fn add_edge_weight(map: &mut BTreeMap<(String, String), u64>, from: &str, to: &str, weight: u64) {
-    let entry = map.entry((from.to_string(), to.to_string())).or_insert(0);
+fn add_edge_weight(
+    map: &mut BTreeMap<(String, String), u64>,
+    from: String,
+    to: String,
+    weight: u64,
+) {
+    let entry = map.entry((from, to)).or_insert(0);
     *entry = entry.saturating_add(weight);
 }
 
-fn incident_edges(
-    edges: &BTreeMap<(String, String), u64>,
-) -> BTreeMap<String, BTreeSet<(String, String)>> {
-    let mut incident: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
-    for pair in edges.keys() {
-        incident
-            .entry(pair.0.clone())
-            .or_default()
-            .insert(pair.clone());
-        incident
-            .entry(pair.1.clone())
-            .or_default()
-            .insert(pair.clone());
+fn incident_edges<'a>(
+    edges: &'a BTreeMap<(String, String), u64>,
+) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
+    let mut incident: BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> = BTreeMap::new();
+    for (from, to) in edges.keys() {
+        let pair = (from.as_str(), to.as_str());
+        incident.entry(from.as_str()).or_default().insert(pair);
+        incident.entry(to.as_str()).or_default().insert(pair);
     }
     incident
 }
@@ -414,7 +420,7 @@ fn classify_topology(base: &ProfileGraph, target: &ProfileGraph) -> TopologyDelt
         symbol_changes.insert((*id).clone(), Change::Removed);
     }
     for id in base_ids.intersection(&target_ids) {
-        if base_incident.get(*id) != target_incident.get(*id) {
+        if base_incident.get(id.as_str()) != target_incident.get(id.as_str()) {
             symbol_changes.insert((*id).clone(), Change::Changed);
         }
     }
@@ -479,12 +485,17 @@ fn layer_node_presence(
         let Some(sym) = index.get(symbol_id) else {
             continue;
         };
-        let layer_id = sym.layer_id(layer);
-        let entry = out.entry(layer_id).or_insert_with(|| LayerNodePresence {
-            rep_symbol: symbol_id.clone(),
-            weight: 0,
-            all_test: true,
-        });
+        let layer_id = sym.layer_id_borrowed(layer);
+        let entry = match out.get_mut(layer_id.as_ref()) {
+            Some(entry) => entry,
+            None => out
+                .entry(layer_id.into_owned())
+                .or_insert_with(|| LayerNodePresence {
+                    rep_symbol: symbol_id.clone(),
+                    weight: 0,
+                    all_test: true,
+                }),
+        };
         if symbol_id < &entry.rep_symbol {
             entry.rep_symbol = symbol_id.clone();
         }
@@ -504,13 +515,18 @@ fn layer_edges(
         let (Some(from_sym), Some(to_sym)) = (index.get(from), index.get(to)) else {
             continue;
         };
-        let from_layer = from_sym.layer_id(layer);
-        let to_layer = to_sym.layer_id(layer);
+        let from_layer = from_sym.layer_id_borrowed(layer);
+        let to_layer = to_sym.layer_id_borrowed(layer);
         if from_layer == to_layer {
             // Rolled-up self-edges are omitted at coarser layers.
             continue;
         }
-        add_edge_weight(&mut out, &from_layer, &to_layer, *weight);
+        add_edge_weight(
+            &mut out,
+            from_layer.into_owned(),
+            to_layer.into_owned(),
+            *weight,
+        );
     }
     out
 }
@@ -594,19 +610,19 @@ pub fn map_symbol_coverage(
     report: &CoverageReport,
     index: &SymbolIndex,
 ) -> BTreeMap<String, SymbolCoverage> {
-    let mut symbols_by_file: BTreeMap<String, Vec<&C4Symbol>> = BTreeMap::new();
+    let mut symbols_by_file: HashMap<&str, Vec<&C4Symbol>> = HashMap::new();
     for sym in index.symbols() {
         symbols_by_file
-            .entry(sym.file.clone())
+            .entry(sym.file.as_str())
             .or_default()
             .push(sym);
     }
 
-    let mut attributed_lines: BTreeMap<String, Vec<(u32, u64)>> = BTreeMap::new();
-    let mut attributed_functions: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut attributed_lines: BTreeMap<&str, Vec<(u32, u64)>> = BTreeMap::new();
+    let mut attributed_functions: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
 
     for (file, file_cov) in &report.files {
-        let Some(file_symbols) = symbols_by_file.get(file) else {
+        let Some(file_symbols) = symbols_by_file.get(file.as_str()) else {
             continue;
         };
 
@@ -620,26 +636,36 @@ pub fn map_symbol_coverage(
             if idx > 0 {
                 let symbol_id = with_lines[idx - 1].1;
                 attributed_lines
-                    .entry(symbol_id.to_string())
+                    .entry(symbol_id)
                     .or_default()
                     .push((da_line, hits));
             }
         }
 
+        let mut by_qualified: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut by_name: HashMap<&str, Vec<&str>> = HashMap::new();
+        for sym in file_symbols {
+            by_qualified
+                .entry(sym.qualified_name.as_str())
+                .or_default()
+                .push(sym.id.as_str());
+            by_name
+                .entry(sym.name.as_str())
+                .or_default()
+                .push(sym.id.as_str());
+        }
         for (function_name, &hits) in &file_cov.functions {
-            let exact: Vec<&str> = file_symbols
-                .iter()
-                .filter(|sym| sym.qualified_name == *function_name)
-                .map(|sym| sym.id.as_str())
-                .collect();
+            let exact = by_qualified
+                .get(function_name.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let target: Option<&str> = if exact.len() == 1 {
                 Some(exact[0])
             } else if exact.is_empty() {
-                let unqualified: Vec<&str> = file_symbols
-                    .iter()
-                    .filter(|sym| sym.name == *function_name)
-                    .map(|sym| sym.id.as_str())
-                    .collect();
+                let unqualified = by_name
+                    .get(function_name.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
                 if unqualified.len() == 1 {
                     Some(unqualified[0])
                 } else {
@@ -650,7 +676,7 @@ pub fn map_symbol_coverage(
             };
             if let Some(symbol_id) = target {
                 attributed_functions
-                    .entry(symbol_id.to_string())
+                    .entry(symbol_id)
                     .or_default()
                     .push(hits);
             }
@@ -660,11 +686,11 @@ pub fn map_symbol_coverage(
     let mut out = BTreeMap::new();
     for sym in index.symbols() {
         let lines = attributed_lines
-            .get(&sym.id)
+            .get(sym.id.as_str())
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let functions = attributed_functions
-            .get(&sym.id)
+            .get(sym.id.as_str())
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let total_lines = lines.len() as u64;
@@ -707,7 +733,11 @@ fn rollup_layer_coverage(
         let Some(cov) = symbol_coverage.get(&sym.id) else {
             continue;
         };
-        let entry = totals.entry(sym.layer_id(layer)).or_insert((0, 0));
+        let layer_id = sym.layer_id_borrowed(layer);
+        let entry = match totals.get_mut(layer_id.as_ref()) {
+            Some(entry) => entry,
+            None => totals.entry(layer_id.into_owned()).or_insert((0, 0)),
+        };
         entry.0 = entry.0.saturating_add(cov.covered_lines);
         entry.1 = entry.1.saturating_add(cov.total_lines);
     }
@@ -949,21 +979,25 @@ pub fn build_diagram_model_from_resolved(
 
         // Descendant symbol deltas grouped by this layer's node ids.
         let mut descendants_by_node: BTreeMap<String, Vec<SymbolDeltaSummary>> = BTreeMap::new();
-        for delta in &symbol_deltas {
-            let Some(sym) = target_index
-                .get(&delta.id)
-                .or_else(|| base_index.get(&delta.id))
-            else {
-                continue;
-            };
-            if layer == Layer::Symbol {
-                continue;
+        if layer != Layer::Symbol {
+            for delta in &symbol_deltas {
+                let Some(sym) = target_index
+                    .get(&delta.id)
+                    .or_else(|| base_index.get(&delta.id))
+                else {
+                    continue;
+                };
+                let node_id = sym.layer_id_borrowed(layer);
+                match descendants_by_node.get_mut(node_id.as_ref()) {
+                    Some(list) => list.push(delta.clone()),
+                    None => {
+                        descendants_by_node
+                            .entry(node_id.into_owned())
+                            .or_default()
+                            .push(delta.clone());
+                    }
+                }
             }
-            let node_id = sym.layer_id(layer);
-            descendants_by_node
-                .entry(node_id)
-                .or_default()
-                .push(delta.clone());
         }
 
         let mut touched_by_edge: BTreeSet<&str> = BTreeSet::new();
@@ -986,7 +1020,7 @@ pub fn build_diagram_model_from_resolved(
         for id in all_node_ids {
             let base_present = base_layer_nodes.contains_key(&id);
             let target_present = target_layer_nodes.contains_key(&id);
-            let descendants = descendants_by_node.get(&id).cloned().unwrap_or_default();
+            let descendants = descendants_by_node.remove(&id).unwrap_or_default();
             let edge_touched = touched_by_edge.contains(id.as_str());
 
             let change = match (base_present, target_present) {
@@ -1098,10 +1132,6 @@ pub fn build_diagram_model_from_resolved(
                 },
             });
         }
-        nodes.sort_by(|a, b| a.id.cmp(&b.id));
-        edges_added.sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
-        edges_removed.sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
-
         // A layer is applicable when it has a structural delta at its own
         // boundary: an added/removed node or an added/removed rolled-up edge.
         // Inherited changed-only ancestor nodes stay in the model for context

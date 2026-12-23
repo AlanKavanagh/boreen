@@ -8,7 +8,8 @@ pub mod speedscope;
 use crate::util::{clean_adapter_file, Side};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 type FrameIdentity = (String, Option<String>, Option<String>, Option<String>);
@@ -88,6 +89,15 @@ pub struct AdapterInput {
 pub trait ProfileAdapter: Sync {
     fn id(&self) -> &'static str;
     fn parse(&self, input: &AdapterInput, side: Side) -> Result<Capture>;
+
+    fn parse_json_value(
+        &self,
+        _value: &Value,
+        input: &AdapterInput,
+        side: Side,
+    ) -> Result<Capture> {
+        self.parse(input, side)
+    }
 }
 
 static ADAPTERS: [&'static dyn ProfileAdapter; 6] = [
@@ -193,14 +203,17 @@ fn json_markers(value: &Value) -> Result<Vec<&'static str>> {
     Ok(matches)
 }
 
-pub fn detect_adapter(input: &AdapterInput, side: Side) -> Result<&'static dyn ProfileAdapter> {
+fn detect_adapter_with_value(
+    input: &AdapterInput,
+    side: Side,
+) -> Result<(&'static dyn ProfileAdapter, Option<Value>)> {
     if input.bytes.starts_with(&[0x1f, 0x8b]) {
-        return adapter_for_id("pprof", side);
+        return Ok((adapter_for_id("pprof", side)?, None));
     }
     let text = String::from_utf8_lossy(&input.bytes);
     let trimmed = text.trim_start();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        let adapter_id = match serde_json::from_str::<Value>(trimmed) {
+        match serde_json::from_str::<Value>(trimmed) {
             Ok(value) => {
                 let matches = json_markers(&value)?;
                 if matches.len() > 1 {
@@ -209,7 +222,7 @@ pub fn detect_adapter(input: &AdapterInput, side: Side) -> Result<&'static dyn P
                         matches.join(", ")
                     );
                 }
-                if let Some(id) = matches.first() {
+                let adapter_id = if let Some(id) = matches.first() {
                     *id
                 } else if let Some(id) = extension_adapter(&input.path).filter(|id| *id != "folded")
                 {
@@ -218,29 +231,30 @@ pub fn detect_adapter(input: &AdapterInput, side: Side) -> Result<&'static dyn P
                     bail!(
                         "{side} profile is unrecognized JSON; pass --{side}-format <ID> (supported: {SUPPORTED_IDS})"
                     );
-                }
+                };
+                return Ok((adapter_for_id(adapter_id, side)?, Some(value)));
             }
             Err(err) => {
                 if let Some(id) = extension_adapter(&input.path).filter(|id| *id != "folded") {
-                    id
-                } else {
-                    bail!(
-                        "{side} profile is invalid JSON ({err}); pass --{side}-format <ID> (supported: {SUPPORTED_IDS})"
-                    );
+                    return Ok((adapter_for_id(id, side)?, None));
                 }
+                bail!(
+                    "{side} profile is invalid JSON ({err}); pass --{side}-format <ID> (supported: {SUPPORTED_IDS})"
+                );
             }
-        };
-        return adapter_for_id(adapter_id, side);
-    }
-    if perf_script::looks_like_perf_script(&text) {
-        return adapter_for_id("perf-script", side);
-    }
-    if let Some(id) = extension_adapter(&input.path) {
-        if id != "folded" {
-            return adapter_for_id(id, side);
         }
     }
-    adapter_for_id("folded", side)
+    if perf_script::looks_like_perf_script(&text) {
+        return Ok((adapter_for_id("perf-script", side)?, None));
+    }
+    if let Some(id) = extension_adapter(&input.path).filter(|id| *id != "folded") {
+        return Ok((adapter_for_id(id, side)?, None));
+    }
+    Ok((adapter_for_id("folded", side)?, None))
+}
+
+pub fn detect_adapter(input: &AdapterInput, side: Side) -> Result<&'static dyn ProfileAdapter> {
+    detect_adapter_with_value(input, side).map(|(adapter, _)| adapter)
 }
 
 pub fn parse_capture(
@@ -248,30 +262,113 @@ pub fn parse_capture(
     explicit_format: Option<&str>,
     side: Side,
 ) -> Result<Capture> {
-    let adapter = match explicit_format {
-        Some(id) => adapter_for_id(id, side)?,
-        None => detect_adapter(input, side)?,
+    let (adapter, value) = match explicit_format {
+        Some(id) => (adapter_for_id(id, side)?, None),
+        None => detect_adapter_with_value(input, side)?,
     };
-    let mut capture = adapter.parse(input, side)?;
+    let mut capture = match &value {
+        Some(value) => adapter.parse_json_value(value, input, side)?,
+        None => adapter.parse(input, side)?,
+    };
     capture.format = adapter.id();
     normalize_capture(&mut capture, side, adapter.id())?;
     Ok(capture)
 }
 
+fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash ^= 0xff;
+    hash.wrapping_mul(0x100000001b3)
+}
+
+fn hash_opt_str(hash: u64, value: Option<&str>) -> u64 {
+    hash_bytes(hash, value.unwrap_or("").as_bytes())
+}
+
+fn hash_stack_identity(frames: &[Frame]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for frame in frames {
+        hash = hash_bytes(hash, frame.name.as_bytes());
+        hash = hash_opt_str(hash, frame.qualified_name.as_deref());
+        hash = hash_opt_str(hash, frame.scope.as_deref());
+        hash = hash_opt_str(hash, frame.file.as_deref());
+    }
+    hash
+}
+
+fn same_frame_identity(a: &Frame, b: &Frame) -> bool {
+    a.name == b.name
+        && a.qualified_name == b.qualified_name
+        && a.scope == b.scope
+        && a.file == b.file
+}
+
+fn same_stack_identity(a: &[Frame], b: &[Frame]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(left, right)| same_frame_identity(left, right))
+}
+
+fn cmp_frame_identity(a: &Frame, b: &Frame) -> Ordering {
+    (
+        a.name.as_str(),
+        a.qualified_name.as_deref(),
+        a.scope.as_deref(),
+        a.file.as_deref(),
+    )
+        .cmp(&(
+            b.name.as_str(),
+            b.qualified_name.as_deref(),
+            b.scope.as_deref(),
+            b.file.as_deref(),
+        ))
+}
+
+fn cmp_stack_identity(a: &[Frame], b: &[Frame]) -> Ordering {
+    for (left, right) in a.iter().zip(b.iter()) {
+        let ord = cmp_frame_identity(left, right);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
 pub fn normalize_capture(capture: &mut Capture, side: Side, adapter_id: &str) -> Result<()> {
-    let mut merged: BTreeMap<Vec<FrameIdentity>, (Vec<Frame>, u64)> = BTreeMap::new();
+    let mut merged: Vec<(Vec<Frame>, u64)> = Vec::new();
+    let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     for sample in capture.samples.drain(..) {
         if sample.frames.is_empty() {
             bail!("{side} {adapter_id}: sample stack has no frames");
         }
-        let key: Vec<_> = sample.frames.iter().map(Frame::identity).collect();
-        let entry = merged
-            .entry(key)
-            .or_insert_with(|| (sample.frames.clone(), 0));
-        entry.1 = entry.1.saturating_add(sample.weight);
+        let hash = hash_stack_identity(&sample.frames);
+        let mut existing = None;
+        if let Some(indices) = buckets.get(&hash) {
+            for &idx in indices {
+                if same_stack_identity(&merged[idx].0, &sample.frames) {
+                    existing = Some(idx);
+                    break;
+                }
+            }
+        }
+        match existing {
+            Some(idx) => {
+                merged[idx].1 = merged[idx].1.saturating_add(sample.weight);
+            }
+            None => {
+                let idx = merged.len();
+                buckets.entry(hash).or_default().push(idx);
+                merged.push((sample.frames, sample.weight));
+            }
+        }
     }
+    merged.sort_by(|a, b| cmp_stack_identity(&a.0, &b.0));
     capture.samples = merged
-        .into_values()
+        .into_iter()
         .map(|(frames, weight)| CaptureSample { frames, weight })
         .collect();
     Ok(())

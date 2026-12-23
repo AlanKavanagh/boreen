@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
       - name: Find previous successful run
         id: baseline
         env:
@@ -45,11 +46,4 @@ jobs:
           name: criterion-main
           path: target/criterion
           retention-days: 90
-          if-no-files-found: error
-      - name: Upload benchmark report
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: criterion-report
-          path: target/criterion
-          retention-days: 30
           if-no-files-found: error

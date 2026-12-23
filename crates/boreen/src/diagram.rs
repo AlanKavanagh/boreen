@@ -1,6 +1,7 @@
 use crate::profile_diff::DiagramModel;
 use crate::util::escape_json_for_script;
 use anyhow::Result;
+use std::sync::OnceLock;
 
 const TEMPLATE: &str = include_str!("diagram/template.html");
 const STYLE: &str = include_str!("diagram/style.css");
@@ -19,6 +20,32 @@ fn wrap_module(source: &str) -> String {
     format!("(function () {{\n{source}\n}})();")
 }
 
+fn script_source() -> &'static str {
+    static SCRIPT: OnceLock<String> = OnceLock::new();
+    SCRIPT.get_or_init(|| {
+        let mut out = String::new();
+        out.push_str("(function () {\n");
+        for wrapped in [
+            wrap_module(COMMON_JS),
+            wrap_module(TEXT_JS),
+            wrap_module(METRICS_JS),
+            wrap_module(CONFIDENCE_JS),
+            wrap_module(PARTITION_JS),
+            wrap_module(LAYOUT_JS),
+            wrap_module(VIEWPORT_JS),
+        ] {
+            out.push_str(&wrapped);
+            out.push('\n');
+        }
+        for raw in [PANELS_JS, GRAPH_JS, APP_JS] {
+            out.push_str(raw);
+            out.push('\n');
+        }
+        out.push_str("})();");
+        out
+    })
+}
+
 /// Render the complete self-contained interactive diagram HTML document.
 pub fn render_diagram_html(model: &DiagramModel) -> Result<String> {
     let model_json = serde_json::to_string(model)?;
@@ -28,25 +55,38 @@ pub fn render_diagram_html(model: &DiagramModel) -> Result<String> {
     } else {
         " hidden"
     };
-    let script = format!(
-        "(function () {{\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n}})();",
-        wrap_module(COMMON_JS),
-        wrap_module(TEXT_JS),
-        wrap_module(METRICS_JS),
-        wrap_module(CONFIDENCE_JS),
-        wrap_module(PARTITION_JS),
-        wrap_module(LAYOUT_JS),
-        wrap_module(VIEWPORT_JS),
-        PANELS_JS,
-        GRAPH_JS,
-        APP_JS
-    );
-    Ok(TEMPLATE
-        .replacen("__STYLE__", STYLE, 1)
-        .replacen("__EMPTY_HIDDEN__", empty_hidden, 1)
-        .replacen("__VERSION__", env!("CARGO_PKG_VERSION"), 1)
-        .replacen("__MODEL_JSON__", &safe_json, 1)
-        .replacen("__SCRIPT__", &script, 1))
+    let script = script_source();
+    Ok(fill_template(
+        TEMPLATE,
+        &[
+            ("__STYLE__", STYLE),
+            ("__VERSION__", env!("CARGO_PKG_VERSION")),
+            ("__EMPTY_HIDDEN__", empty_hidden),
+            ("__MODEL_JSON__", &safe_json),
+            ("__SCRIPT__", &script),
+        ],
+    ))
+}
+
+fn fill_template(template: &str, parts: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(idx) = rest.find("__") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        match parts.iter().find(|(token, _)| after.starts_with(token)) {
+            Some((token, value)) => {
+                out.push_str(value);
+                rest = &after[token.len()..];
+            }
+            None => {
+                out.push_str("__");
+                rest = &after[2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use crate::adapters::{AdapterInput, Capture, CaptureSample, Frame, ProfileAdapte
 use crate::util::Side;
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 const SYNTHETIC_ROOTS: [&str; 4] = ["(root)", "(program)", "(idle)", "(garbage collector)"];
@@ -68,19 +69,13 @@ fn frame_for_node(node: &CpuNode) -> Option<Frame> {
     })
 }
 
-impl ProfileAdapter for CpuprofileAdapter {
-    fn id(&self) -> &'static str {
-        "cpuprofile"
-    }
-
-    fn parse(&self, input: &AdapterInput, side: Side) -> Result<Capture> {
-        let profile: CpuProfile = serde_json::from_slice(&input.bytes)
-            .map_err(|err| anyhow!("{side} cpuprofile: invalid JSON: {err}"))?;
+impl CpuprofileAdapter {
+    fn parse_profile(&self, profile: CpuProfile, side: Side) -> Result<Capture> {
         let mut by_id: HashMap<u64, &CpuNode> = HashMap::new();
         for node in &profile.nodes {
             by_id.insert(node.id, node);
         }
-        let mut parents: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut parents: HashMap<u64, u64> = HashMap::new();
         for node in &profile.nodes {
             for child in &node.children {
                 parents.insert(*child, node.id);
@@ -153,6 +148,29 @@ impl ProfileAdapter for CpuprofileAdapter {
             format: "cpuprofile",
             samples,
         })
+    }
+}
+
+impl ProfileAdapter for CpuprofileAdapter {
+    fn id(&self) -> &'static str {
+        "cpuprofile"
+    }
+
+    fn parse(&self, input: &AdapterInput, side: Side) -> Result<Capture> {
+        let profile: CpuProfile = serde_json::from_slice(&input.bytes)
+            .map_err(|err| anyhow!("{side} cpuprofile: invalid JSON: {err}"))?;
+        self.parse_profile(profile, side)
+    }
+
+    fn parse_json_value(
+        &self,
+        value: &Value,
+        _input: &AdapterInput,
+        side: Side,
+    ) -> Result<Capture> {
+        let profile = CpuProfile::deserialize(value)
+            .map_err(|err| anyhow!("{side} cpuprofile: invalid JSON: {err}"))?;
+        self.parse_profile(profile, side)
     }
 }
 

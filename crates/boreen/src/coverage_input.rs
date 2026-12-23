@@ -24,13 +24,7 @@ fn line_error(side: Side, label: &str, line_no: usize, detail: impl Into<String>
     )
 }
 
-fn parse_u64(
-    value: &str,
-    side: Side,
-    label: &str,
-    line_no: usize,
-    field: &str,
-) -> Result<u64> {
+fn parse_u64(value: &str, side: Side, label: &str, line_no: usize, field: &str) -> Result<u64> {
     value.trim().parse::<u64>().map_err(|_| {
         line_error(
             side,
@@ -68,7 +62,10 @@ pub fn parse_lcov(text: &str, side: Side, label: &str) -> Result<CoverageReport>
                 format!("{record} record before any SF record"),
             )
         })?;
-        Ok(report.files.entry(key.clone()).or_default())
+        Ok(report
+            .files
+            .get_mut(key)
+            .expect("SF record inserts file entry"))
     }
 
     for (idx, raw_line) in text.lines().enumerate() {
@@ -89,18 +86,39 @@ pub fn parse_lcov(text: &str, side: Side, label: &str) -> Result<CoverageReport>
             "SF" => {
                 let path = value.trim();
                 if path.is_empty() {
-                    return Err(line_error(side, label, line_no, "SF record has an empty path"));
+                    return Err(line_error(
+                        side,
+                        label,
+                        line_no,
+                        "SF record has an empty path",
+                    ));
                 }
                 let normalized = normalize_path(path);
                 if normalized.is_empty() {
-                    return Err(line_error(side, label, line_no, "SF record has an empty path"));
+                    return Err(line_error(
+                        side,
+                        label,
+                        line_no,
+                        "SF record has an empty path",
+                    ));
                 }
                 report.files.entry(normalized.clone()).or_default();
                 current_file = Some(normalized);
             }
             "DA" => {
-                let parts: Vec<&str> = value.split(',').collect();
-                if parts.len() < 2 || parts.len() > 3 {
+                let mut parts = value.split(',');
+                let line_raw = parts.next().unwrap_or("");
+                let Some(hits_raw) = parts.next() else {
+                    return Err(line_error(
+                        side,
+                        label,
+                        line_no,
+                        format!("malformed DA record '{value}'"),
+                    ));
+                };
+                let third = parts.next();
+                let fourth = parts.next();
+                if third.is_some() && fourth.is_some() {
                     return Err(line_error(
                         side,
                         label,
@@ -108,16 +126,16 @@ pub fn parse_lcov(text: &str, side: Side, label: &str) -> Result<CoverageReport>
                         format!("malformed DA record '{value}'"),
                     ));
                 }
-                let line_number = parse_u64(parts[0], side, label, line_no, "DA line")?;
+                let line_number = parse_u64(line_raw, side, label, line_no, "DA line")?;
                 if line_number == 0 || line_number > u32::MAX as u64 {
                     return Err(line_error(
                         side,
                         label,
                         line_no,
-                        format!("invalid DA line number '{}'", parts[0]),
+                        format!("invalid DA line number '{line_raw}'"),
                     ));
                 }
-                let hits = parse_u64(parts[1], side, label, line_no, "DA hits")?;
+                let hits = parse_u64(hits_raw, side, label, line_no, "DA hits")?;
                 let entry = current_entry(
                     &mut report,
                     current_file.as_ref(),
@@ -130,8 +148,18 @@ pub fn parse_lcov(text: &str, side: Side, label: &str) -> Result<CoverageReport>
                 *hit_entry = hit_entry.saturating_add(hits);
             }
             "FN" => {
-                let parts: Vec<&str> = value.split(',').collect();
-                if parts.len() < 2 || parts.len() > 3 {
+                let mut parts = value.split(',');
+                let start_raw = parts.next().unwrap_or("");
+                let Some(second) = parts.next() else {
+                    return Err(line_error(
+                        side,
+                        label,
+                        line_no,
+                        format!("malformed FN record '{value}'"),
+                    ));
+                };
+                let third = parts.next();
+                if parts.next().is_some() {
                     return Err(line_error(
                         side,
                         label,
@@ -139,29 +167,38 @@ pub fn parse_lcov(text: &str, side: Side, label: &str) -> Result<CoverageReport>
                         format!("malformed FN record '{value}'"),
                     ));
                 }
-                let start = parse_u64(parts[0], side, label, line_no, "FN line")?;
+                let start = parse_u64(start_raw, side, label, line_no, "FN line")?;
                 if start == 0 || start > u32::MAX as u64 {
                     return Err(line_error(
                         side,
                         label,
                         line_no,
-                        format!("invalid FN line number '{}'", parts[0]),
+                        format!("invalid FN line number '{start_raw}'"),
                     ));
                 }
-                if parts.len() == 3 {
-                    let end = parse_u64(parts[1], side, label, line_no, "FN end line")?;
+                let (name_raw, end_raw) = match third {
+                    Some(name) => (name, Some(second)),
+                    None => (second, None),
+                };
+                if let Some(end_raw) = end_raw {
+                    let end = parse_u64(end_raw, side, label, line_no, "FN end line")?;
                     if end == 0 || end > u32::MAX as u64 {
                         return Err(line_error(
                             side,
                             label,
                             line_no,
-                            format!("invalid FN end line number '{}'", parts[1]),
+                            format!("invalid FN end line number '{end_raw}'"),
                         ));
                     }
                 }
-                let name = parts.last().copied().unwrap_or("").trim();
+                let name = name_raw.trim();
                 if name.is_empty() {
-                    return Err(line_error(side, label, line_no, "FN record has an empty name"));
+                    return Err(line_error(
+                        side,
+                        label,
+                        line_no,
+                        "FN record has an empty name",
+                    ));
                 }
                 let entry = current_entry(
                     &mut report,
@@ -293,16 +330,22 @@ end_of_record
         let text = "SF:src/orders.py\nDA:not-a-line,4\nend_of_record\n";
         let err = parse_lcov(text, Side::Target, "target.info").unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.contains("target coverage 'target.info' line 2"), "{msg}");
+        assert!(
+            msg.contains("target coverage 'target.info' line 2"),
+            "{msg}"
+        );
         assert!(msg.contains("DA"), "{msg}");
     }
 
     #[test]
     fn malformed_fn_and_fnda_error_with_location() {
-        let fn_err = parse_lcov("SF:a.py\nFN:not-a-line,name\n", Side::Base, "base.info")
-            .unwrap_err();
+        let fn_err =
+            parse_lcov("SF:a.py\nFN:not-a-line,name\n", Side::Base, "base.info").unwrap_err();
         let fn_msg = format!("{fn_err:#}");
-        assert!(fn_msg.contains("base coverage 'base.info' line 2"), "{fn_msg}");
+        assert!(
+            fn_msg.contains("base coverage 'base.info' line 2"),
+            "{fn_msg}"
+        );
 
         let fnda_text = "SF:a.py\nDA:1,1\nDA:2,1\nDA:3,1\nFNDA:abc,create_order\n";
         let fnda_err = parse_lcov(fnda_text, Side::Base, "base.info").unwrap_err();
@@ -320,6 +363,9 @@ end_of_record
         assert!(format!("{lf_err:#}").contains("line 2"));
         let before = parse_lcov("DA:1,1\n", Side::Target, "target.info").unwrap_err();
         let msg = format!("{before:#}");
-        assert!(msg.contains("target coverage 'target.info' line 1"), "{msg}");
+        assert!(
+            msg.contains("target coverage 'target.info' line 1"),
+            "{msg}"
+        );
     }
 }
