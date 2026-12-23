@@ -7,5 +7,6 @@ pub mod pipeline;
 pub mod profile_diff;
 pub mod profile_input;
 pub mod resolve;
+pub mod stdlib;
 pub mod tool_input;
 pub mod util;

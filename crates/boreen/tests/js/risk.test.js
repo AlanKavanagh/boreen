@@ -60,3 +60,10 @@ test("residual and context nodes render no risk label", () => {
   assert.equal(C4.riskLabel(node({ is_context: true })), null);
   assert.equal(C4.riskLabel(node({ change: "context" })), null);
 });
+
+test("riskForNode returns null for stdlib nodes and missing risk", () => {
+  const stdlib = node({ stdlib: { key: "rust_std", label: "Rust std" } });
+  assert.equal(C4.riskForNode(stdlib), null);
+  assert.equal(C4.riskLabel(stdlib), null);
+  assert.equal(C4.riskForNode(node({ risk: undefined })), null);
+});
